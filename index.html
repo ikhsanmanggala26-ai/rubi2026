@@ -4794,18 +4794,46 @@
           </div>
 
           <div class="guide-card">
-            <div class="guide-title">${ICONS.info} Panduan Mengambil URL Google Apps Script (Sinkronisasi Lintas Perangkat)</div>
+            <div class="guide-title" style="justify-content:space-between;flex-wrap:wrap;">
+              <span style="display:inline-flex;align-items:center;gap:8px;">${ICONS.info} Panduan Mengambil URL Google Apps Script (Anti-Error Standalone &amp; Terikat Sheets)</span>
+              <button type="button" class="btn btn-outline btn-sm" onclick="copyGasScriptTemplate()">Salin Kode Apps Script</button>
+            </div>
             <ol class="guide-list">
-              <li>Buka <strong>Google Drive</strong> Anda, klik <strong>+ Baru (New)</strong> → pilih <strong>Google Sheets</strong>, lalu beri nama misalnya <code>Database_RUBI</code>.</li>
-              <li>Di menu bagian atas Google Sheets tersebut, klik <strong>Ekstensi (Extensions)</strong> → pilih <strong>Apps Script</strong>.</li>
-              <li>Hapus seluruh kode bawaan di editor Apps Script, lalu tempel skrip penerima JSON berikut:
-                <pre style="background:var(--surface);border:1px solid var(--border);padding:10px;border-radius:8px;margin:6px 0;overflow-x:auto;font-size:0.74rem;color:var(--text);">function doGet(e) {
-  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheets()[0];
-  var raw = sheet.getRange("A1").getValue();
+              <li>Anda dapat membuka Google Sheets lalu klik <strong>Ekstensi → Apps Script</strong>, <em>atau</em> langsung membuat proyek baru di <strong>script.google.com</strong> (skrip di bawah otomatis membuat spreadsheet database jika belum terhubung).</li>
+              <li>Hapus seluruh kode bawaan di <code>Code.gs</code>, lalu tempel skrip penerima JSON berikut:
+                <pre id="gasScriptCodeBox" style="background:var(--surface);border:1px solid var(--border);padding:10px;border-radius:8px;margin:6px 0;overflow-x:auto;font-size:0.74rem;color:var(--text);">function getRubiSheet() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) {
+    var props = PropertiesService.getScriptProperties();
+    var sheetId = props.getProperty("RUBI_SHEET_ID");
+    if (sheetId) {
+      try { ss = SpreadsheetApp.openById(sheetId); } catch (err) { ss = null; }
+    }
+    if (!ss) {
+      ss = SpreadsheetApp.create("Database_RUBI_Auto");
+      props.setProperty("RUBI_SHEET_ID", ss.getId());
+    }
+  }
+  return ss.getSheets()[0];
+}
+function doGet(e) {
+  var sheet = getRubiSheet();
+  var lastRow = sheet.getLastRow();
+  var raw = "";
+  if (lastRow > 0) {
+    var vals = sheet.getRange(1, 1, lastRow, 1).getValues();
+    for (var i = 0; i < vals.length; i++) {
+      raw += String(vals[i][0] || "");
+    }
+  }
   return ContentService.createTextOutput(raw || '{"payload":null}')
     .setMimeType(ContentService.MimeType.JSON);
 }
 function doPost(e) {
+  if (!e || !e.postData || !e.postData.contents) {
+    return ContentService.createTextOutput(JSON.stringify({ status: "empty" }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
   var body = JSON.parse(e.postData.contents);
   if (body.action === "uploadMedia" && body.dataUrl) {
     var parts = body.dataUrl.split(",");
@@ -4826,8 +4854,16 @@ function doPost(e) {
     return ContentService.createTextOutput(JSON.stringify({ status: "sent" }))
       .setMimeType(ContentService.MimeType.JSON);
   }
-  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheets()[0];
-  sheet.getRange("A1").setValue(e.postData.contents);
+  var sheet = getRubiSheet();
+  var str = e.postData.contents;
+  var chunkSize = 45000;
+  var rows = [];
+  for (var i = 0; i < str.length; i += chunkSize) {
+    rows.push([str.substring(i, i + chunkSize)]);
+  }
+  if (rows.length === 0) rows.push([""]);
+  sheet.clearContents();
+  sheet.getRange(1, 1, rows.length, 1).setValues(rows);
   return ContentService.createTextOutput(JSON.stringify({ status: "ok" }))
     .setMimeType(ContentService.MimeType.JSON);
 }</pre>
@@ -5226,42 +5262,80 @@ function doPost(e) {
       pushToCloud(false);
     }
 
+    function copyGasScriptTemplate() {
+      const pre = document.getElementById('gasScriptCodeBox');
+      if (!pre) return;
+      const ta = document.createElement('textarea');
+      ta.value = pre.textContent;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast('Kode Google Apps Script berhasil disalin ke clipboard.');
+      } catch (e) {
+        showToast('Gagal menyalin otomatis. Silakan blok teks kode dan tekan Ctrl+C.');
+      }
+      document.body.removeChild(ta);
+    }
+
     function exportJsonBackup() {
-      const blob = new Blob([JSON.stringify(window.state, null, 2)], { type: 'application/json' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `backup_rubi_${todayFormatted()}.json`;
-      a.click();
-      showToast('Backup JSON berhasil diunduh.');
+      try {
+        const dataStr = JSON.stringify(window.state, null, 2);
+        const blob = new Blob([dataStr], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `backup_rubi_${todayFormatted()}.json`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        showToast('Backup JSON berhasil diunduh.');
+      } catch (e) {
+        showToast('Gagal mengekspor backup JSON.');
+      }
     }
 
     function importJsonBackup(e) {
-      const file = e.target.files[0];
+      const file = e.target && e.target.files[0];
       if (!file) return;
       const reader = new FileReader();
-      reader.onload = function (ev) {
+      reader.onload = async function (ev) {
         try {
           const parsed = JSON.parse(ev.target.result);
-          if (parsed && Array.isArray(parsed.members)) {
-            window.state = { ...createDefaultState(), ...parsed };
-            saveState(true);
-            showToast('Database berhasil dipulihkan dari file JSON.');
-            renderApp();
-          } else {
-            showToast('Format file backup JSON tidak valid.');
+          if (!parsed || !Array.isArray(parsed.members)) {
+            showToast('Format berkas backup JSON tidak valid.');
+            return;
           }
+          const def = createDefaultState();
+          window.state = {
+            ...def,
+            ...parsed,
+            branding: { ...def.branding, ...(parsed.branding || {}) },
+            paymentGateway: { ...def.paymentGateway, ...(parsed.paymentGateway || {}) },
+            cloudConfig: { ...def.cloudConfig, ...(parsed.cloudConfig || {}) }
+          };
+          await ensureDefaultPasswords();
+          saveState(true);
+          showToast('Database berhasil dipulihkan dari berkas JSON.');
+          renderApp();
         } catch (err) {
-          showToast('Gagal membaca file JSON.');
+          showToast('Gagal membaca berkas JSON. Pastikan file tidak rusak.');
+        } finally {
+          if (e.target) e.target.value = '';
         }
       };
       reader.readAsText(file);
     }
 
     /* =========================================================================
-       BAGIAN 10: RENDER UTAMA, DAFTAR EKSPOR WINDOW & AUTO-SYNC ENGINE
+       BAGIAN 10: RENDERER UTAMA (MODAL, HALAMAN & INISIALISASI APLIKASI)
        ========================================================================= */
     function renderModal() {
       const root = document.getElementById('modalRoot');
+      if (!root) return;
       if (!window.activeModalHtml) {
         root.innerHTML = '';
         return;
@@ -5274,10 +5348,14 @@ function doPost(e) {
     }
 
     function renderApp() {
-      if (window.darkMode) document.body.classList.add('dark');
+      document.body.classList.toggle('dark', !!window.darkMode);
+      document.body.classList.toggle('sidebar-is-collapsed', !!window.sidebarCollapsed);
+      const sb = document.getElementById('sidebar');
+      if (sb) sb.classList.toggle('collapsed', !!window.sidebarCollapsed);
+
       renderSidebar();
 
-      const titles = {
+      const pageTitles = {
         home: 'Beranda RUBI',
         events: 'Event & Kontes Bonsai',
         community: 'Forum Komunitas RUBI',
@@ -5285,33 +5363,69 @@ function doPost(e) {
         verify: 'Verifikasi QR & Nomor Seri',
         contact: 'Kontak & Sekretariat',
         dashboard: 'Dashboard Anggota',
-        rekber: 'Rekber Escrow 3 Pihak',
+        rekber: 'Rekber 3 Pihak',
         directory: 'Direktori Anggota Nasional',
         chat: 'Chat RUBI Real-Time',
         notifications: 'Notifikasi & Audit',
-        profile: 'Profil & KTA Digital QR',
+        profile: 'Profil & KTA QR Digital',
         admin: 'Super Admin Pengurus Pusat'
       };
-      document.getElementById('topbarTitle').textContent = titles[window.currentPage] || 'Portal RUBI';
 
-      const pageRenderers = {
-        home: renderHomePage,
-        events: renderEventsPage,
-        community: renderCommunityPage,
-        market: renderMarketPage,
-        verify: renderVerifyPage,
-        contact: renderContactPage,
-        dashboard: renderDashboardPage,
-        rekber: renderRekberPage,
-        directory: renderDirectoryPage,
-        chat: renderChatPage,
-        notifications: renderNotificationsPage,
-        profile: renderProfilePage,
-        admin: renderAdminPage
-      };
+      const titleEl = document.getElementById('topbarTitle');
+      if (titleEl) {
+        titleEl.textContent = pageTitles[window.currentPage] || 'Portal RUBI';
+      }
 
-      const fn = pageRenderers[window.currentPage] || renderHomePage;
-      document.getElementById('pageContent').innerHTML = fn();
+      const syncEl = document.getElementById('topbarSyncStatus');
+      if (syncEl && window.state.cloudConfig && window.state.cloudConfig.gasUrl) {
+        syncEl.textContent = 'Cloud Sync Aktif • ' + (window.state.cloudConfig.lastSync || 'Siap');
+      }
+
+      const pageEl = document.getElementById('pageContent');
+      if (pageEl) {
+        switch (window.currentPage) {
+          case 'events':
+            pageEl.innerHTML = renderEventsPage();
+            break;
+          case 'community':
+            pageEl.innerHTML = renderCommunityPage();
+            break;
+          case 'market':
+            pageEl.innerHTML = renderMarketPage();
+            break;
+          case 'verify':
+            pageEl.innerHTML = renderVerifyPage();
+            break;
+          case 'contact':
+            pageEl.innerHTML = renderContactPage();
+            break;
+          case 'dashboard':
+            pageEl.innerHTML = renderDashboardPage();
+            break;
+          case 'rekber':
+            pageEl.innerHTML = renderRekberPage();
+            break;
+          case 'directory':
+            pageEl.innerHTML = renderDirectoryPage();
+            break;
+          case 'chat':
+            pageEl.innerHTML = renderChatPage();
+            break;
+          case 'notifications':
+            pageEl.innerHTML = renderNotificationsPage();
+            break;
+          case 'profile':
+            pageEl.innerHTML = renderProfilePage();
+            break;
+          case 'admin':
+            pageEl.innerHTML = renderAdminPage();
+            break;
+          case 'home':
+          default:
+            pageEl.innerHTML = renderHomePage();
+            break;
+        }
+      }
 
       const mainChatBox = document.getElementById('mainChatBox');
       if (mainChatBox) mainChatBox.scrollTop = mainChatBox.scrollHeight;
@@ -5320,109 +5434,10 @@ function doPost(e) {
       renderModal();
     }
 
-    // Daftarkan seluruh handler interaktif ke objek global window
-    Object.assign(window, {
-      navigateTo,
-      toggleSidebar,
-      toggleMobileSidebar,
-      toggleDarkMode,
-      openModal,
-      closeModal,
-      togglePasswordVisibility,
-      openLoginModal,
-      handleMemberLogin,
-      openForgotPasswordModal,
-      requestPasswordOtp,
-      verifyOtpAndResetPassword,
-      openRegisterModal,
-      handleMemberRegister,
-      logoutMember,
-      openQrCameraScanner,
-      stopQrCameraScanner,
-      handleQrImageUpload,
-      extractImageMetadata,
-      renderProofMetaSummaryHtml,
-      triggerFocusedPrint,
-      openEventRegisterModal,
-      submitEventRegistration,
-      openNewPostModal,
-      submitNewPost,
-      addPostComment,
-      openNewListingModal,
-      submitNewListing,
-      markListingSoldOwner,
-      deleteOwnListing,
-      openNewAuctionModal,
-      submitNewAuction,
-      placeQuickAuctionBid,
-      placeCustomAuctionBid,
-      closeAuctionNow,
-      startRekberFromListing,
-      startRekberFromAuction,
-      handleVerifySubmit,
-      openNewRekberModal,
-      submitNewRekber,
-      appendRekberChat,
-      confirmSellerAgreement,
-      postRekberPreset,
-      sendRekberGroupMessage,
-      saveSellerBankAccount,
-      submitRekberPaymentProof,
-      openRekberProofViewerModal,
-      openRejectPaymentProofModal,
-      submitRejectPaymentProof,
-      confirmRekberFundsReceived,
-      confirmRekberBuyerAccepted,
-      completeRekberPayout,
-      openRekberReceiptModal,
-      openRekberDisputeModal,
-      submitRekberDispute,
-      resolveRekberDisputeRefund,
-      openRekberRenegotiateModal,
-      submitRekberRenegotiation,
-      advanceRekberStep,
-      startDirectChat,
-      switchChatChannel,
-      sendChatMessage,
-      toggleQuickChat,
-      markSingleNotificationRead,
-      updateOwnProfile,
-      switchAdminTab,
-      openAdminAddMemberModal,
-      submitAdminAddMember,
-      openAdminEditMemberModal,
-      submitAdminEditMember,
-      toggleMemberStatus,
-      deleteMember,
-      approvePendingMember,
-      rejectPendingMember,
-      deleteRekberTx,
-      openAdminNewEventModal,
-      submitAdminNewEvent,
-      deleteEvent,
-      deleteListing,
-      deletePost,
-      openAdminNewCertModal,
-      submitAdminNewCert,
-      deleteCertificate,
-      saveAdminBranding,
-      saveCloudConfigAndPush,
-      pullFromCloud,
-      exportJsonBackup,
-      importJsonBackup,
-      renderApp
-    });
-
-    (async function initPortal() {
+    window.onload = async function () {
       await ensureDefaultPasswords();
-      const params = new URLSearchParams(window.location.search);
-      const qVerify = params.get('kta') || params.get('verify');
-      if (qVerify) {
-        window._lastVerifyQuery = extractRubiCode(qVerify);
-        window.currentPage = 'verify';
-      }
       renderApp();
-      if (window.state.cloudConfig && window.state.cloudConfig.gasUrl && window.state.cloudConfig.autoSync) {
+      if (window.state.cloudConfig && window.state.cloudConfig.gasUrl) {
         pullFromCloud(true);
       }
       setInterval(() => {
@@ -5430,7 +5445,7 @@ function doPost(e) {
           pullFromCloud(true);
         }
       }, 45000);
-    })();
+    };
   </script>
 </body>
 </html>
