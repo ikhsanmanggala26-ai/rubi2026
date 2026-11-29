@@ -4953,17 +4953,12 @@
                 '</div></div>'
               : '') +
             '<div class="form-group"><label class="form-label">Email atau Nomor KTA</label><input id="loginIdIn" class="form-control" placeholder="admin@rubi.or.id atau RUBI-2026-0001" onkeydown="if(event.key===\'Enter\') handleMemberLogin()" /></div>' +
-            '<div class="form-group"><label class="form-label">Password Akun</label>' + renderPasswordInputWithEye('loginPassIn', 'Password bawaan: rubi2026', 'onkeydown="if(event.key===\'Enter\') handleMemberLogin()"') + '</div>' +
+            '<div class="form-group"><label class="form-label">Password Akun</label>' + renderPasswordInputWithEye('loginPassIn', 'Masukkan password akun Anda', 'onkeydown="if(event.key===\'Enter\') handleMemberLogin()"') + '</div>' +
             '<label style="display:flex;align-items:center;gap:8px;font-size:0.8rem;color:var(--text-muted);margin-bottom:10px;cursor:pointer;">' +
             '<input id="loginRememberCheck" type="checkbox" checked style="accent-color:var(--primary);width:15px;height:15px;" />' +
             '<span>Ingat sesi & otomatis masuk saat membuka portal kembali</span>' +
             '</label>' +
-            '<button class="btn btn-primary" style="width:100%;" onclick="handleMemberLogin()">🔓 Masuk Sekarang</button>' +
-            '<div style="margin-top:12px;padding:10px;border-radius:10px;background:var(--bg-soft);font-size:0.78rem;">' +
-            '<strong>Akses Cepat Akun Demo (Password: <code>rubi2026</code>):</strong><br/>' +
-            '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">' +
-            state.members.map(m => '<button class="btn btn-soft btn-sm" onclick="quickDemoLogin(\'' + m.id + '\')">' + escapeHtml(m.name.split(' ')[0]) + (m.isAdmin ? ' (Admin)' : '') + '</button>').join('') +
-            '</div></div>'
+            '<button class="btn btn-primary" style="width:100%;" onclick="handleMemberLogin()">🔓 Masuk Sekarang</button>'
           : '') +
 
         (tab === 'register'
@@ -4998,22 +4993,6 @@
           : '') +
         '</div>'
       );
-    }
-
-    function quickDemoLogin(memberId) {
-      const m = state.members.find(x => x.id === memberId);
-      if (!m) return;
-      if (m.status === 'Nonaktif') {
-        showToast('Akun ini sedang dinonaktifkan.');
-        return;
-      }
-      state.currentUser = m;
-      saveAuthSessionHistory(m, true);
-      registerUserActivityHeartbeat(true);
-      appendSecurityAuditLog('Login Demo Cepat', m.name + ' (' + m.kta + ') masuk via tombol demo.');
-      saveLocalSnapshot(true);
-      showToast('Selamat datang, ' + m.name + '!');
-      navigateTo(m.isAdmin ? 'admin' : 'dashboard');
     }
 
     async function handleMemberLogin() {
