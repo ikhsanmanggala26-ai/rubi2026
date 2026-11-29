@@ -1475,9 +1475,9 @@
           qrisNote: 'Transfer wajib menyertakan 3 digit kode unik transaksi Rekber.'
         },
         cloudConfig: {
-          gasUrl: '',
+          gasUrl: 'https://script.google.com/macros/s/AKfycbziwXVFDT2J4xdEq632B0Ty_UdEAQIM2w5Hjb7Mh3DR2ibaDms10SBzAzAr7zL46KOwjw/exec',
           autoSync: true,
-          lastSync: 'Belum tersinkronisasi'
+          lastSync: 'Siap Auto-Sync'
         },
         members: [
           {
@@ -1692,12 +1692,14 @@
         if (!raw) return createDefaultState();
         const parsed = JSON.parse(raw);
         const def = createDefaultState();
+        const mergedCloud = { ...def.cloudConfig, ...(parsed.cloudConfig || {}) };
+        if (!mergedCloud.gasUrl) mergedCloud.gasUrl = def.cloudConfig.gasUrl;
         return {
           ...def,
           ...parsed,
           branding: { ...def.branding, ...(parsed.branding || {}) },
           paymentGateway: { ...def.paymentGateway, ...(parsed.paymentGateway || {}) },
-          cloudConfig: { ...def.cloudConfig, ...(parsed.cloudConfig || {}) }
+          cloudConfig: mergedCloud
         };
       } catch (e) {
         return createDefaultState();
