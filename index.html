@@ -1741,7 +1741,10 @@
       }
       const statusEl = document.getElementById('topbarSyncStatus');
       if (statusEl) statusEl.textContent = 'Menyinkronkan ke Cloud...';
+      const prevSync = window.state.cloudConfig.lastSync;
+      const syncTime = new Date().toLocaleTimeString('id-ID');
       window.state._updatedAt = Date.now();
+      window.state.cloudConfig.lastSync = syncTime;
       const bodyStr = JSON.stringify({
         action: 'saveState',
         updatedAt: window.state._updatedAt,
@@ -1755,11 +1758,23 @@
           body: bodyStr
         });
         if (!res.ok) throw new Error('HTTP ' + res.status);
-        window.state.cloudConfig.lastSync = new Date().toLocaleTimeString('id-ID');
+        const respText = await res.text();
+        if (respText && respText.trim().startsWith('<')) {
+          throw new Error('APPS_SCRIPT_HTML_RESPONSE');
+        }
         try { localStorage.setItem(STORAGE_KEY, JSON.stringify(window.state)); } catch (e) {}
-        if (statusEl) statusEl.textContent = 'Tersinkronisasi • ' + window.state.cloudConfig.lastSync;
+        if (statusEl) statusEl.textContent = 'Tersinkronisasi • ' + syncTime;
+        if (!silent || (window.currentPage === 'admin' && window.currentAdminTab === 'cloud')) {
+          renderApp();
+        }
         if (!silent) showToast('Data terverifikasi tersimpan ke Cloud.');
       } catch (err) {
+        if (err && err.message === 'APPS_SCRIPT_HTML_RESPONSE') {
+          window.state.cloudConfig.lastSync = prevSync;
+          if (statusEl) statusEl.textContent = 'Akses Apps Script perlu diatur ke Anyone';
+          if (!silent) showToast('Apps Script mengembalikan halaman HTML. Pastikan akses Deploy diatur ke "Siapa saja (Anyone)".');
+          return;
+        }
         try {
           await fetch(url, {
             method: 'POST',
@@ -1767,11 +1782,14 @@
             headers: { 'Content-Type': 'text/plain;charset=utf-8' },
             body: bodyStr
           });
-          window.state.cloudConfig.lastSync = new Date().toLocaleTimeString('id-ID');
           try { localStorage.setItem(STORAGE_KEY, JSON.stringify(window.state)); } catch (e) {}
-          if (statusEl) statusEl.textContent = 'Tersinkronisasi • ' + window.state.cloudConfig.lastSync;
+          if (statusEl) statusEl.textContent = 'Tersinkronisasi • ' + syncTime;
+          if (!silent || (window.currentPage === 'admin' && window.currentAdminTab === 'cloud')) {
+            renderApp();
+          }
           if (!silent) showToast('Data berhasil dikirim ke Cloud.');
         } catch (err2) {
+          window.state.cloudConfig.lastSync = prevSync;
           if (statusEl) statusEl.textContent = 'Mode Lokal (Cloud belum terjangkau)';
           if (!silent) showToast('Gagal sinkronisasi ke Cloud. Periksa koneksi atau URL Script.');
         }
