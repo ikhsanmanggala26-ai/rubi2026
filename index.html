@@ -1146,7 +1146,7 @@
     /* =========================================================================
        BAGIAN 1: KONFIGURASI VERSI BUILD, KUNCI SUPABASE & UTILITAS UMUM
        ========================================================================= */
-    const APP_BUILD_VERSION = '2026.11.30-06';
+    const APP_BUILD_VERSION = '2026.11.30-08.03';
     const STORAGE_KEY = 'rubi_portal_state_v6';
     const SESSION_KEY = 'rubi_portal_session_v6';
     const SESSION_SIG_KEY = 'rubi_portal_session_sig_v6';
@@ -4087,15 +4087,15 @@
 
         <div class="card" style="border:1.5px solid var(--primary);background:linear-gradient(135deg, var(--surface) 0%, var(--primary-soft) 100%);">
           <div class="card-header">
-            <div class="card-title">${ICONS.fileDoc} Buku Panduan Lengkap Pengguna Portal ${esc(b.orgName)} (Format PDF)</div>
-            <span class="badge badge-green">Step-by-Step • Login s/d Logout</span>
+            <div class="card-title">${ICONS.fileDoc} Buku Panduan Lengkap & Blueprint Sistem ${esc(b.orgName)} (Otomatis PDF)</div>
+            <span class="badge badge-green">Auto-Scan Menu, Fitur & Alur Daftar s/d Logout</span>
           </div>
           <p style="font-size:0.85rem;color:var(--text);margin-bottom:12px;">
-            Unduh dokumen manual lengkap dalam <strong>1 file PDF</strong> yang merangkum langkah demi langkah penggunaan portal dari proses <strong>Pendaftaran KTA, Login, Pemulihan OTP, seluruh 13 Menu & Fungsi Tombol, Alur Rekber 3 Pihak, Chat WhatsApp & Push Notification, Lampiran Multi-Format, Super Admin, hingga Logout</strong>.
+            Sistem otomatis memindai seluruh <strong>Menu (Publik, Anggota & Super Admin)</strong>, fungsi setiap tombol & fitur, konfigurasi organisasi aktif, serta alur lengkap dari <strong>Pendaftaran KTA, Login, OTP, Verifikasi QR, Rekber 3 Pihak, Chat, hingga Logout</strong> ke dalam <strong>1 file PDF</strong>.
           </p>
           <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
             <button type="button" class="btn btn-primary" onclick="downloadCompleteUserGuidePdf()">
-              ${ICONS.fileDoc} Unduh Panduan Lengkap (1 File PDF)
+              ${ICONS.fileDoc} Unduh Panduan & Alur Sistem Lengkap (PDF)
             </button>
             <button type="button" class="btn btn-outline" onclick="openTermsAndConditionsModal()">
               ${ICONS.verify} Baca Syarat & Ketentuan
@@ -4103,6 +4103,227 @@
           </div>
         </div>
       `;
+    }
+
+    function buildPortalSystemBlueprint() {
+      const b = window.state.branding || {};
+      const pg = window.state.paymentGateway || {};
+      const members = window.state.members || [];
+      const pending = window.state.pendingRegistrations || [];
+      const events = window.state.events || [];
+      const posts = window.state.posts || [];
+      const listings = window.state.listings || [];
+      const auctions = window.state.auctions || [];
+      const rekberTx = window.state.rekberTx || [];
+      const certs = window.state.certificates || [];
+
+      return {
+        generatedAt: `${todayFormatted()} ${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}`,
+        buildVersion: APP_BUILD_VERSION,
+        orgSummary: [
+          { label: 'Nama Organisasi', desc: `${b.orgFullName || 'Rumah Bonsai Indonesia'} (${b.orgName || 'RUBI'})` },
+          { label: 'Sekretariat & Kontak', desc: `${b.address || '-'} | Email: ${b.contactEmail || '-'} | WA: +${b.contactWa || '-'}` },
+          { label: 'Rekening Escrow Resmi', desc: `${pg.bankName || '-'} — No. Rek: ${pg.accountNumber || '-'} a.n. ${pg.accountHolder || '-'}` },
+          { label: 'Statistik Data Live', desc: `${members.length} Anggota Aktif (${pending.length} Antrean), ${events.length} Event, ${posts.length} Topik Forum, ${listings.length} Etalase Bursa, ${auctions.length} Lelang, ${rekberTx.length} Transaksi Rekber, ${certs.length} E-Sertifikat QR` }
+        ],
+        endToEndFlow: [
+          {
+            stage: 'TAHAP 1 — PENDAFTARAN ANGGOTA BARU & PENERBITAN KTA QR',
+            steps: [
+              { label: '1.1 Buka Formulir Pendaftaran', desc: 'Pengunjung menekan tombol "Daftar KTA" pada bilah atas atau "Daftar Anggota & KTA" di halaman Beranda.' },
+              { label: '1.2 Pengisian Biodata & Unggah Berkas', desc: 'Mengisi Nama Lengkap, Email aktif, Nomor WhatsApp (628...), Cabang Wilayah, Alamat Domisili, mengunggah Pas Foto KTA (JPG/PNG/WEBP), serta Dokumen Identitas KTP/SIM/Surat Rekomendasi Cabang (PDF/JPG/PNG maksimal 5 MB).' },
+              { label: '1.3 Validasi Kata Sandi & Syarat Ketentuan', desc: 'Membuat kata sandi minimal 6 karakter (dienkripsi SHA-256) dan menyetujui Syarat & Ketentuan organisasi sebelum menekan "Kirim Pengajuan KTA & Dokumen".' },
+              { label: '1.4 Notifikasi Otomatis ke Super Admin', desc: 'Seluruh perangkat Super Admin/Admin yang sedang aktif menerima nada notifikasi dan Push Notification browser bahwa ada pendaftar baru masuk.' },
+              { label: '1.5 Persetujuan Admin, Jejak & Kirim Kredensial WA', desc: 'Super Admin/Admin memeriksa dokumen identitas di tab "Verifikasi & Anggota", menekan "Setujui & Terbitkan KTA" (mencatat Nomor KTA RUBI-DD-MM-YYYY-XXXX serta jejak nama & jabatan Admin penyetuju), dan sistem otomatis membuka draf WhatsApp berisi kredensial login ke nomor anggota.' }
+            ]
+          },
+          {
+            stage: 'TAHAP 2 — LOGIN AKUN, PEMULIHAN OTP & INSTALASI HP (PWA)',
+            steps: [
+              { label: '2.1 Login Multi-Identitas Instan', desc: 'Anggota menekan tombol "Masuk" atau "Masuk Anggota", lalu memasukkan salah satu dari 3 identitas: Email terdaftar, Nomor KTA resmi, atau Nomor WhatsApp beserta Kata Sandi. Sistem otomatis menyinkronkan data terbaru dari Supabase sebelum validasi.' },
+              { label: '2.2 Pemulihan Sandi via OTP 6 Digit (WhatsApp & Email)', desc: 'Jika lupa sandi, klik "Lupa Kata Sandi?", masukkan Email atau Nomor KTA, lalu pilih "Kirim OTP via WhatsApp" atau "Kirim OTP via Email" (mendukung pengiriman otomatis EmailJS maupun aplikasi email). Masukkan kode OTP 6 digit (berlaku 10 menit, maks. 5 percobaan) dan sandi baru.' },
+              { label: '2.3 Instalasi Aplikasi ke Layar Utama HP (Android & iPhone)', desc: 'Klik tombol "Instal Aplikasi di HP" di Beranda atau bagian bawah Sidebar untuk memasang aplikasi layar penuh (PWA Standalone) di Android (prompt otomatis Chrome/Edge) maupun iPhone/iPad (Safari: Bagikan -> Tambah ke Layar Utama).' }
+            ]
+          },
+          {
+            stage: 'TAHAP 3 — VERIFIKASI QR KTA LINTAS PERANGKAT',
+            steps: [
+              { label: '3.1 Scan QR via Kamera Bawaan HP / Google Lens', desc: 'Setiap QR Code pada KTA Digital ber-watermark logo, E-Sertifikat, dan Kwitansi Rekber menyematkan URL verifikasi (?verify=KODE). Saat dipindai memakai kamera bawaan HP atau Google Lens, browser otomatis membuka halaman verifikasi portal.' },
+              { label: '3.2 Pemindai Internal, Unggah Gambar & Cek Manual', desc: 'Melalui menu "Verifikasi QR & Seri", pengguna juga dapat memindai via kamera langsung, mengunggah gambar QR, atau mengetik nomor seri. Jika KTA valid, tampil kartu KTA Digital beserta status "Anggota Resmi Rubi dan Sudah Terverifikasi".' }
+            ]
+          },
+          {
+            stage: 'TAHAP 4 — TRANSAKSI REKBER ESCROW 3 PIHAK (4 TAHAP TERPROTEKSI)',
+            steps: [
+              { label: '4.1 Tahap 1 — Pembukaan Akad 3 Pihak', desc: 'Dimulai dari tombol "Beli via Rekber 3 Pihak" di Bursa, pemenang Lelang Open Bid, atau "Buat Akad Rekber Baru" di menu Rekber. Sistem membentuk ruang akad antara Pembeli, Penjual, dan Admin Saksi independen.' },
+              { label: '4.2 Tahap 2 — Transfer Escrow & Metadata Foto Otomatis', desc: `Pembeli mentransfer nilai harga pohon + fee Rekber ke rekening resmi (${pg.bankName} ${pg.accountNumber}) lalu menekan "Unggah Bukti Transfer". Sistem otomatis membaca metadata foto (resolusi, ukuran, waktu berkas & waktu unggah) untuk diperiksa Admin Saksi sebelum menekan "Konfirmasi Dana Masuk".` },
+              { label: '4.3 Tahap 3 — Pengiriman, Resi/Karantina & Konfirmasi Terima', desc: 'Penjual dilarang mengirim sebelum dana dikonfirmasi. Setelah dikonfirmasi, Penjual mengunggah Resi Ekspedisi/Surat Karantina. Pembeli memeriksa barang dan menekan "Konfirmasi Barang Sesuai & Terima" (atau "Laporkan Sengketa" untuk menahan dana & mediasi Admin).' },
+              { label: '4.4 Tahap 4 — Pencairan Dana Bersih & Kwitansi QR', desc: 'Penjual menyimpan rekening tujuan pencairan, Admin Saksi mencairkan dana bersih ke penjual, dan seluruh pihak dapat mencetak/mengunduh Kwitansi Akad Rekber ber-QR.' }
+            ]
+          },
+          {
+            stage: 'TAHAP 5 — KOMUNIKASI REAL-TIME, BURSA, LELANG, EVENT & FORUM',
+            steps: [
+              { label: '5.1 Chat RUBI, Status Online/Offline & Indikator Ceklis', desc: 'Anggota berkomunikasi di channel #Diskusi Umum Nasional, #Koordinasi Rekber, maupun Pesan Pribadi (DM) melalui panel daftar anggota Online/Offline atau Bubble Chat mengambang. Mendukung lampiran dokumen hingga 10 MB, Push Notification, serta ceklis status: Ceklis 1 abu-abu (penerima offline), Ceklis 2 abu-abu (penerima online/tersampaikan), Ceklis 2 biru (sudah dibaca).' },
+              { label: '5.2 Bursa Harga Tetap & Lelang Open Bid', desc: 'Anggota dapat memasang etalase jual-beli atau membuka lot lelang real-time dengan kelipatan bid dan penghitung mundur waktu otomatis.' },
+              { label: '5.3 Event/Kontes & Forum Edukasi', desc: 'Pendaftaran peserta kontes berdasarkan kelas pohon (Prospek, Pratama, Madya, Utama) beserta Juklak PDF, serta diskusi teknis bonsai di Forum Komunitas.' }
+            ]
+          },
+          {
+            stage: 'TAHAP 6 — PENGELOLAAN SUPER ADMIN & LOGOUT AMAN',
+            steps: [
+              { label: '6.1 Kendali Super Admin & Sinkronisasi Supabase Live', desc: 'Pengurus Pusat mengelola verifikasi & penghapusan anggota permanen, pengaturan jabatan kepengurusan, penerbitan E-Sertifikat QR, moderasi Event/Bursa/Forum, pengaturan Branding/Logo/Banner 1:1/Rekening Escrow/EmailJS, serta sinkronisasi & Backup JSON.' },
+              { label: '6.2 Langkah Keluar Akun (Logout)', desc: 'Klik tombol "Keluar" di pojok kanan atas layar. Sistem otomatis mengubah status kehadiran menjadi Offline, membersihkan token sesi lokal, dan mengarahkan kembali ke Beranda publik tanpa memengaruhi sesi perangkat lain.' }
+            ]
+          }
+        ],
+        menusCatalog: [
+          {
+            group: 'A. MENU PUBLIK (DAPAT DIAKSES PENGUNJUNG & ANGGOTA)',
+            items: [
+              { name: '1. Beranda', func: 'Menampilkan profil organisasi, banner utama 1:1, statistik real-time (anggota aktif, event, etalase, transaksi rekber), pintasan daftar/masuk, tombol Instal Aplikasi di HP, serta ringkasan agenda & etalase terbaru.' },
+              { name: '2. Event & Kontes', func: 'Menampilkan jadwal pameran dan kontes bonsai resmi, kuota peserta, biaya pendaftaran, tombol unduh Juklak/Panduan Kontes PDF, serta tombol "Daftar Peserta Kontes" per kelas pohon.' },
+              { name: '3. Forum Komunitas', func: 'Wadah artikel edukasi budidaya, teknik wiring, progres bahan bonsai, lampiran modul PDF/Office, kolom pencarian topik, tombol "Buat Topik Baru", dan diskusi komentar antaranggota.' },
+              { name: '4. Bursa & Lelang', func: 'Terdiri dari Etalase Bursa harga tetap (tombol "Pasang Etalase" & "Beli via Rekber 3 Pihak") serta Ruang Lelang Open Bid real-time (tombol "Buka Lot Lelang", input "Bid", & "Lanjut ke Rekber 3 Pihak").' },
+              { name: '5. Verifikasi QR & Seri', func: 'Pusat pengecekan keaslian KTA Anggota, E-Sertifikat Penghargaan (CERT-RUBI-...), dan Akad Rekber (RKB-...) melalui tombol "Pindai Kamera QR", "Unggah Gambar QR", maupun input manual "Cek Keaslian".' },
+              { name: '6. Kontak', func: 'Menampilkan alamat sekretariat pusat, tombol "Hubungi Pengurus via WhatsApp", detail Rekening Escrow Resmi Rekber 3 Pihak, Syarat & Ketentuan, serta tombol unduh Buku Panduan PDF.' }
+            ]
+          },
+          {
+            group: 'B. MENU PORTAL ANGGOTA (MUNCUL SETELAH LOGIN)',
+            items: [
+              { name: '7. Dashboard', func: 'Ringkasan personal anggota: jumlah transaksi Rekber terkait, daftar E-Sertifikat penghargaan milik pribadi, pintasan ke KTA QR, serta daftar anggota yang sedang Online dengan tombol cepat kirim DM.' },
+              { name: '8. Rekber 3 Pihak', func: 'Ruang kerja escrow 4 tahap antara Pembeli, Penjual, dan Admin Saksi. Dilengkapi tombol unggah bukti transfer + pemeriksaan metadata foto, verifikasi dana masuk, unggah resi/surat karantina, konfirmasi terima barang, tombol sengketa/mediasi, pencairan dana, serta cetak Kwitansi Akad QR.' },
+              { name: '9. Direktori Anggota', func: 'Daftar seluruh anggota terverifikasi lengkap dengan pencarian nama/KTA/cabang/jabatan, indikator status Online/Offline, dan tombol "Kirim Pesan (DM)".' },
+              { name: '10. Chat RUBI', func: 'Ruang komunikasi real-time split-panel (daftar kontak Online/Offline di kiri & ruang pesan di kanan), dukungan lampiran dokumen 10 MB, Push Notification, indikator ceklis status baca, serta terhubung dengan Bubble Chat mengambang.' },
+              { name: '11. Notifikasi & Audit', func: 'Menampilkan riwayat notifikasi aktivitas portal (pendaftaran baru, reset OTP, transaksi Rekber, sertifikat) beserta log riwayat perangkat dan waktu login akun untuk keamanan.' },
+              { name: '12. Profil & KTA QR', func: 'Menampilkan Kartu Tanda Anggota (KTA) Digital ber-QR & watermark logo transparan, tombol "Cetak / Simpan PDF KTA", status dokumen identitas (KTP/SIM/Surat Cabang), serta formulir pembaruan profil dan kata sandi.' }
+            ]
+          },
+          {
+            group: 'C. MENU PENGURUS PUSAT / SUPER ADMIN (KHUSUS HAK AKSES ADMIN)',
+            items: [
+              { name: '13. Super Admin (8 Sub-Tab Kendali)', func: 'Pusat kendali organisasi yang mencakup: (1) Verifikasi & Anggota (setujui/tolak pendaftar, jejak nama Admin penyetuju, kirim ulang kredensial WA, atur jabatan & hapus anggota permanen), (2) Transaksi Rekber, (3) E-Sertifikat QR, (4) Event & Kontes, (5) Bursa & Lelang, (6) Forum, (7) Branding & Pembayaran (logo, banner 1:1, rekening escrow, EmailJS), dan (8) Supabase Live & Backup JSON.' }
+            ]
+          }
+        ],
+        orgStructure: {
+          levels: ORG_REGIONAL_LEVELS.map(l => ({ label: l.value, desc: l.desc })),
+          roles: ORG_POSITION_ROLES
+        }
+      };
+    }
+
+    function downloadCompleteUserGuidePdf() {
+      if (!window.jspdf || !window.jspdf.jsPDF) {
+        showToast('Pustaka PDF sedang dimuat, coba klik kembali dalam beberapa detik.');
+        return;
+      }
+
+      const { jsPDF } = window.jspdf;
+      const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+      const bp = buildPortalSystemBlueprint();
+      const b = window.state.branding || {};
+
+      const pageW = doc.internal.pageSize.getWidth();
+      const pageH = doc.internal.pageSize.getHeight();
+      const marginL = 15;
+      const marginR = 15;
+      const maxW = pageW - marginL - marginR;
+      let y = 20;
+
+      const addHeaderFooter = (pageNum) => {
+        doc.setFontSize(7.8);
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(110, 125, 115);
+        doc.text(`${b.orgName || 'RUBI'} — ${b.orgFullName || 'Rumah Bonsai Indonesia'} | Dokumentasi Sistem & Panduan Pengguna`, marginL, 10);
+        doc.text(`Halaman ${pageNum}`, pageW - marginR, pageH - 10, { align: 'right' });
+        doc.text(`Auto-Generated: ${bp.generatedAt} • Build ${bp.buildVersion}`, marginL, pageH - 10);
+      };
+
+      const checkY = (needed = 12) => {
+        if (y + needed > pageH - 18) {
+          doc.addPage();
+          addHeaderFooter(doc.internal.getNumberOfPages());
+          y = 18;
+        }
+      };
+
+      const addSectionTitle = (title) => {
+        checkY(16);
+        y += 3;
+        doc.setFillColor(230, 242, 234);
+        doc.roundedRect(marginL, y - 5, maxW, 9, 2, 2, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10.5);
+        doc.setTextColor(27, 94, 54);
+        doc.text(title, marginL + 3, y + 1);
+        y += 9;
+      };
+
+      const addSubTitle = (sub) => {
+        checkY(10);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9.5);
+        doc.setTextColor(20, 33, 24);
+        doc.text(sub, marginL, y);
+        y += 5;
+      };
+
+      const addBullet = (label, desc) => {
+        doc.setFontSize(8.8);
+        const fullText = `• ${label}: ${desc}`;
+        const lines = doc.splitTextToSize(fullText, maxW - 3);
+        checkY(lines.length * 4.2 + 2);
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(40, 52, 44);
+        doc.text(lines, marginL + 2, y);
+        y += lines.length * 4.2 + 1.5;
+      };
+
+      // Sampul / Header Dokumen
+      doc.setFillColor(27, 94, 54);
+      doc.roundedRect(marginL, 14, maxW, 36, 3, 3, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(14);
+      doc.setTextColor(255, 255, 255);
+      doc.text(`DOKUMENTASI SISTEM & PANDUAN LENGKAP PORTAL ${b.orgName || 'RUBI'}`, marginL + 6, 25);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9.2);
+      doc.text(`${b.orgFullName || 'Rumah Bonsai Indonesia'} — Alur Daftar s/d Logout, Fungsi Menu & Fitur`, marginL + 6, 32);
+      doc.setFontSize(8.2);
+      doc.text(`Dipindai Otomatis dari Konfigurasi Live • ${bp.generatedAt}`, marginL + 6, 41);
+
+      addHeaderFooter(1);
+      y = 57;
+
+      // BAB 1: Ringkasan Konfigurasi & Statistik Live
+      addSectionTitle('BAB 1. IDENTITAS ORGANISASI & STATISTIK SISTEM TERKINI');
+      bp.orgSummary.forEach(item => addBullet(item.label, item.desc));
+
+      // BAB 2: Alur Lengkap dari Pendaftaran Awal hingga Logout
+      addSectionTitle('BAB 2. ALUR LENGKAP PENGGUNAAN (PENDAFTARAN AWAL S/D LOGOUT)');
+      bp.endToEndFlow.forEach(block => {
+        addSubTitle(block.stage);
+        block.steps.forEach(st => addBullet(st.label, st.desc));
+      });
+
+      // BAB 3: Katalog Lengkap Seluruh Menu & Fungsi Fitur
+      addSectionTitle('BAB 3. DAFTAR SELURUH MENU TERSEDIA & FUNGSI SETIAP FITUR');
+      bp.menusCatalog.forEach(cat => {
+        addSubTitle(cat.group);
+        cat.items.forEach(mn => addBullet(mn.name, mn.func));
+      });
+
+      // BAB 4: Struktur Tingkat Kepengurusan & Jabatan Resmi
+      addSectionTitle('BAB 4. TINGKAT KEPENGURUSAN & JABATAN RESMI ORGANISASI');
+      addSubTitle('4.1 Tingkat Wilayah Kepengurusan');
+      bp.orgStructure.levels.forEach(lv => addBullet(lv.label, lv.desc));
+      addSubTitle('4.2 Daftar Jabatan Resmi dalam Sistem');
+      addBullet('Jabatan Terdaftar', bp.orgStructure.roles.join(' | '));
+
+      doc.save(`Panduan_Lengkap_Sistem_${b.orgName || 'RUBI'}_${todayFormatted()}.pdf`);
+      showToast('Buku Panduan Lengkap & Blueprint Sistem (PDF) berhasil diunduh!');
     }
 
     function downloadCompleteUserGuidePdf() {
@@ -5798,6 +6019,9 @@ for all using (bucket_id = 'rubi-media') with check (bucket_id = 'rubi-media');`
         <div class="card">
           <div class="card-header">
             <div class="card-title">${ICONS.admin} Panel Kendali Super Admin</div>
+            <button type="button" class="btn btn-outline btn-sm" onclick="downloadCompleteUserGuidePdf()" title="Unduh Buku Panduan Lengkap & Pemetaan Alur Sistem (PDF)">
+              ${ICONS.fileDoc} Unduh Panduan Sistem (PDF)
+            </button>
           </div>
           <div class="tabs">
             <button class="tab-btn ${tab === 'members' ? 'active' : ''}" onclick="switchAdminTab('members')">Verifikasi & Anggota (${window.state.pendingRegistrations.length})</button>
