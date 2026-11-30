@@ -1146,7 +1146,7 @@
     /* =========================================================================
        BAGIAN 1: KONFIGURASI VERSI BUILD, KUNCI SUPABASE & UTILITAS UMUM
        ========================================================================= */
-    const APP_BUILD_VERSION = '2026.11.30-08.03';
+    const APP_BUILD_VERSION = '2026.11.30-08.04';
     const STORAGE_KEY = 'rubi_portal_state_v6';
     const SESSION_KEY = 'rubi_portal_session_v6';
     const SESSION_SIG_KEY = 'rubi_portal_session_sig_v6';
@@ -4105,7 +4105,30 @@
       `;
     }
 
-    function buildPortalSystemBlueprint() {
+    function extractViewDomElements(htmlString) {
+      const host = document.createElement('div');
+      host.innerHTML = htmlString || '';
+
+      const headings = Array.from(host.querySelectorAll('.card-title, h1, h3'))
+        .map(el => (el.textContent || '').replace(/\s+/g, ' ').trim())
+        .filter(Boolean);
+
+      const buttons = Array.from(host.querySelectorAll('button, a.btn, label.btn'))
+        .map(el => (el.textContent || el.getAttribute('title') || '').replace(/\s+/g, ' ').trim())
+        .filter(t => t && t !== '✕');
+
+      const fields = Array.from(host.querySelectorAll('.form-label'))
+        .map(el => (el.textContent || '').replace(/\s+/g, ' ').trim())
+        .filter(Boolean);
+
+      return {
+        headings: Array.from(new Set(headings)),
+        buttons: Array.from(new Set(buttons)),
+        fields: Array.from(new Set(fields))
+      };
+    }
+
+    function scanLivePortalStructure() {
       const b = window.state.branding || {};
       const pg = window.state.paymentGateway || {};
       const members = window.state.members || [];
@@ -4117,14 +4140,100 @@
       const rekberTx = window.state.rekberTx || [];
       const certs = window.state.certificates || [];
 
+      // 1. Pindai langsung elemen navigasi Sidebar & Topbar yang sedang terpasang di DOM
+      const liveSidebarItems = Array.from(document.querySelectorAll('#sidebarNav .nav-item'))
+        .map(btn => (btn.getAttribute('title') || btn.textContent || '').replace(/\s+/g, ' ').trim())
+        .filter(Boolean);
+
+      const liveTopbarActions = Array.from(document.querySelectorAll('#topbarAuthArea button, #sidebarFooter button'))
+        .map(btn => (btn.textContent || btn.getAttribute('title') || '').replace(/\s+/g, ' ').trim())
+        .filter(Boolean);
+
+      // 2. Pindai langsung setiap halaman & 8 sub-tab Super Admin melalui renderer aktual
+      const adminSample = members.find(m => m.isAdmin) || members[0] || {
+        id: 'scan-admin',
+        kta: 'RUBI-01-01-2026-0001',
+        name: 'Pengurus Pusat',
+        email: 'admin@rubi.or.id',
+        phone: '6281234567890',
+        branch: 'Pusat',
+        role: 'Super Admin',
+        isAdmin: true,
+        isWitness: true,
+        status: 'Aktif'
+      };
+
+      const origGetCurrentUser = window.getCurrentUser;
+      const origAdminTab = window.currentAdminTab;
+      const scannedPages = [];
+      const scannedAdminTabs = [];
+
+      const pageCatalogMeta = [
+        { id: 'home', group: 'Publik', title: 'Beranda', renderFn: () => renderHomePage(), purpose: 'Menampilkan identitas organisasi, banner 1:1, statistik real-time, pintasan daftar/masuk, instalasi aplikasi HP, dan ringkasan agenda/bursa.' },
+        { id: 'events', group: 'Publik', title: 'Event & Kontes', renderFn: () => renderEventsPage(), purpose: 'Menampilkan jadwal pameran/kontes bonsai, kuota peserta, unduhan Juklak PDF, dan pendaftaran peserta kontes per kelas pohon.' },
+        { id: 'community', group: 'Publik', title: 'Forum Komunitas', renderFn: () => renderCommunityPage(), purpose: 'Wadah artikel edukasi, teknik wiring, progres bahan bonsai, lampiran modul PDF/Office, pencarian topik, dan diskusi komentar.' },
+        { id: 'market', group: 'Publik', title: 'Bursa & Lelang', renderFn: () => renderMarketPage(), purpose: 'Etalase jual-beli harga tetap terintegrasi Rekber 3 Pihak serta Ruang Lelang Open Bid real-time dengan kelipatan bid & timer otomatis.' },
+        { id: 'verify', group: 'Publik', title: 'Verifikasi QR & Seri', renderFn: () => renderVerifyPage(), purpose: 'Pengecekan keaslian KTA Anggota, E-Sertifikat (CERT-RUBI-...), dan Akad Rekber (RKB-...) via kamera QR, unggah gambar QR, atau input manual.' },
+        { id: 'contact', group: 'Publik', title: 'Kontak & Rekening Escrow', renderFn: () => renderContactPage(), purpose: 'Informasi sekretariat pusat, kontak WhatsApp pengurus, detail Rekening Escrow Resmi, Syarat & Ketentuan, serta unduhan PDF panduan sistem.' },
+        { id: 'dashboard', group: 'Portal Anggota', title: 'Dashboard Anggota', renderFn: () => renderDashboardPage(), purpose: 'Ringkasan personal transaksi Rekber terkait, daftar E-Sertifikat pribadi, status KTA QR, dan daftar anggota Online dengan pintasan DM.' },
+        { id: 'rekber', group: 'Portal Anggota', title: 'Rekber 3 Pihak', renderFn: () => renderRekberPage(), purpose: 'Ruang kerja escrow 4 tahap (Kesepakatan, Bukti Transfer + Metadata Foto, Resi/Karantina + Cek Barang, Pencairan Dana/Mediasi & Kwitansi QR).' },
+        { id: 'directory', group: 'Portal Anggota', title: 'Direktori Anggota', renderFn: () => renderDirectoryPage(), purpose: 'Direktori seluruh anggota aktif dengan pencarian nama/KTA/cabang/jabatan, indikator Online/Offline, dan tombol Kirim Pesan (DM).' },
+        { id: 'chat', group: 'Portal Anggota', title: 'Chat RUBI', renderFn: () => renderChatPage(), purpose: 'Obrolan real-time split-panel (kontak Online/Offline di kiri & ruang pesan di kanan), lampiran dokumen 10 MB, Push Notif, dan ceklis status baca.' },
+        { id: 'notifications', group: 'Portal Anggota', title: 'Notifikasi & Audit', renderFn: () => renderNotificationsPage(), purpose: 'Pusat riwayat notifikasi aktivitas portal serta log riwayat perangkat dan waktu login akun.' },
+        { id: 'profile', group: 'Portal Anggota', title: 'Profil & KTA QR', renderFn: () => renderProfilePage(), purpose: 'Kartu Tanda Anggota Digital ber-QR & watermark logo transparan, cetak PDF KTA, pratinjau dokumen identitas, dan pembaruan profil/sandi.' }
+      ];
+
+      const adminTabsMeta = [
+        { id: 'members', title: 'Tab 1: Verifikasi & Anggota', purpose: 'Memeriksa dokumen pendaftar baru, menyetujui & menerbitkan KTA (mencatat jejak nama Admin + kirim kredensial via WA), mengatur jabatan, dan menghapus anggota permanen.' },
+        { id: 'rekber', title: 'Tab 2: Transaksi Rekber', purpose: 'Mengawasi seluruh ruang akad Rekber 3 Pihak, memverifikasi bukti transfer masuk, memediasi sengketa, dan mencairkan dana ke penjual.' },
+        { id: 'certs', title: 'Tab 3: E-Sertifikat QR', purpose: 'Menerbitkan E-Sertifikat penghargaan kontes resmi ber-QR Code beserta lampiran piagam/foto pohon juara.' },
+        { id: 'events', title: 'Tab 4: Event & Kontes', purpose: 'Membuat, menerbitkan, dan mengelola agenda event/kontes bonsai beserta Juklak PDF dan kuota peserta.' },
+        { id: 'market', title: 'Tab 5: Bursa & Lelang', purpose: 'Memoderasi etalase bursa harga tetap dan lot lelang open bid yang tayang di portal.' },
+        { id: 'forum', title: 'Tab 6: Forum Komunitas', purpose: 'Memoderasi topik diskusi dan artikel edukasi pada Forum Komunitas.' },
+        { id: 'branding', title: 'Tab 7: Branding & Pembayaran', purpose: 'Mengatur nama/singkatan organisasi, unggah Logo, Banner Beranda 1:1, Rekening Escrow Resmi, dan konfigurasi EmailJS OTP.' },
+        { id: 'cloud', title: 'Tab 8: Supabase Live & Backup', purpose: 'Mengelola koneksi Supabase Realtime & Storage, Push/Pull database live, menyalin SQL setup, serta Backup/Restore JSON.' }
+      ];
+
+      try {
+        window.getCurrentUser = () => adminSample;
+
+        pageCatalogMeta.forEach(pgMeta => {
+          const domInfo = extractViewDomElements(pgMeta.renderFn());
+          scannedPages.push({
+            ...pgMeta,
+            headings: domInfo.headings,
+            buttons: domInfo.buttons,
+            fields: domInfo.fields
+          });
+        });
+
+        adminTabsMeta.forEach(tMeta => {
+          window.currentAdminTab = tMeta.id;
+          const domInfo = extractViewDomElements(renderAdminPage());
+          scannedAdminTabs.push({
+            ...tMeta,
+            headings: domInfo.headings,
+            buttons: domInfo.buttons,
+            fields: domInfo.fields
+          });
+        });
+      } finally {
+        window.getCurrentUser = origGetCurrentUser;
+        window.currentAdminTab = origAdminTab;
+      }
+
       return {
         generatedAt: `${todayFormatted()} ${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}`,
         buildVersion: APP_BUILD_VERSION,
+        liveSidebarItems,
+        liveTopbarActions,
         orgSummary: [
           { label: 'Nama Organisasi', desc: `${b.orgFullName || 'Rumah Bonsai Indonesia'} (${b.orgName || 'RUBI'})` },
           { label: 'Sekretariat & Kontak', desc: `${b.address || '-'} | Email: ${b.contactEmail || '-'} | WA: +${b.contactWa || '-'}` },
           { label: 'Rekening Escrow Resmi', desc: `${pg.bankName || '-'} — No. Rek: ${pg.accountNumber || '-'} a.n. ${pg.accountHolder || '-'}` },
-          { label: 'Statistik Data Live', desc: `${members.length} Anggota Aktif (${pending.length} Antrean), ${events.length} Event, ${posts.length} Topik Forum, ${listings.length} Etalase Bursa, ${auctions.length} Lelang, ${rekberTx.length} Transaksi Rekber, ${certs.length} E-Sertifikat QR` }
+          { label: 'Statistik Data Live Terpindai', desc: `${members.length} Anggota Aktif (${pending.length} Antrean), ${events.length} Event, ${posts.length} Topik Forum, ${listings.length} Etalase Bursa, ${auctions.length} Lelang, ${rekberTx.length} Transaksi Rekber, ${certs.length} E-Sertifikat QR` },
+          { label: 'Menu Sidebar Terdeteksi Live', desc: liveSidebarItems.length ? liveSidebarItems.join(' • ') : 'Beranda, Event, Forum, Bursa, Verifikasi QR, Kontak (+ Menu Anggota & Super Admin)' },
+          { label: 'Tombol Aksi Sesi Terdeteksi', desc: liveTopbarActions.length ? liveTopbarActions.join(' • ') : 'Masuk, Daftar KTA, Keluar, Instal di HP' }
         ],
         endToEndFlow: [
           {
@@ -4177,36 +4286,8 @@
             ]
           }
         ],
-        menusCatalog: [
-          {
-            group: 'A. MENU PUBLIK (DAPAT DIAKSES PENGUNJUNG & ANGGOTA)',
-            items: [
-              { name: '1. Beranda', func: 'Menampilkan profil organisasi, banner utama 1:1, statistik real-time (anggota aktif, event, etalase, transaksi rekber), pintasan daftar/masuk, tombol Instal Aplikasi di HP, serta ringkasan agenda & etalase terbaru.' },
-              { name: '2. Event & Kontes', func: 'Menampilkan jadwal pameran dan kontes bonsai resmi, kuota peserta, biaya pendaftaran, tombol unduh Juklak/Panduan Kontes PDF, serta tombol "Daftar Peserta Kontes" per kelas pohon.' },
-              { name: '3. Forum Komunitas', func: 'Wadah artikel edukasi budidaya, teknik wiring, progres bahan bonsai, lampiran modul PDF/Office, kolom pencarian topik, tombol "Buat Topik Baru", dan diskusi komentar antaranggota.' },
-              { name: '4. Bursa & Lelang', func: 'Terdiri dari Etalase Bursa harga tetap (tombol "Pasang Etalase" & "Beli via Rekber 3 Pihak") serta Ruang Lelang Open Bid real-time (tombol "Buka Lot Lelang", input "Bid", & "Lanjut ke Rekber 3 Pihak").' },
-              { name: '5. Verifikasi QR & Seri', func: 'Pusat pengecekan keaslian KTA Anggota, E-Sertifikat Penghargaan (CERT-RUBI-...), dan Akad Rekber (RKB-...) melalui tombol "Pindai Kamera QR", "Unggah Gambar QR", maupun input manual "Cek Keaslian".' },
-              { name: '6. Kontak', func: 'Menampilkan alamat sekretariat pusat, tombol "Hubungi Pengurus via WhatsApp", detail Rekening Escrow Resmi Rekber 3 Pihak, Syarat & Ketentuan, serta tombol unduh Buku Panduan PDF.' }
-            ]
-          },
-          {
-            group: 'B. MENU PORTAL ANGGOTA (MUNCUL SETELAH LOGIN)',
-            items: [
-              { name: '7. Dashboard', func: 'Ringkasan personal anggota: jumlah transaksi Rekber terkait, daftar E-Sertifikat penghargaan milik pribadi, pintasan ke KTA QR, serta daftar anggota yang sedang Online dengan tombol cepat kirim DM.' },
-              { name: '8. Rekber 3 Pihak', func: 'Ruang kerja escrow 4 tahap antara Pembeli, Penjual, dan Admin Saksi. Dilengkapi tombol unggah bukti transfer + pemeriksaan metadata foto, verifikasi dana masuk, unggah resi/surat karantina, konfirmasi terima barang, tombol sengketa/mediasi, pencairan dana, serta cetak Kwitansi Akad QR.' },
-              { name: '9. Direktori Anggota', func: 'Daftar seluruh anggota terverifikasi lengkap dengan pencarian nama/KTA/cabang/jabatan, indikator status Online/Offline, dan tombol "Kirim Pesan (DM)".' },
-              { name: '10. Chat RUBI', func: 'Ruang komunikasi real-time split-panel (daftar kontak Online/Offline di kiri & ruang pesan di kanan), dukungan lampiran dokumen 10 MB, Push Notification, indikator ceklis status baca, serta terhubung dengan Bubble Chat mengambang.' },
-              { name: '11. Notifikasi & Audit', func: 'Menampilkan riwayat notifikasi aktivitas portal (pendaftaran baru, reset OTP, transaksi Rekber, sertifikat) beserta log riwayat perangkat dan waktu login akun untuk keamanan.' },
-              { name: '12. Profil & KTA QR', func: 'Menampilkan Kartu Tanda Anggota (KTA) Digital ber-QR & watermark logo transparan, tombol "Cetak / Simpan PDF KTA", status dokumen identitas (KTP/SIM/Surat Cabang), serta formulir pembaruan profil dan kata sandi.' }
-            ]
-          },
-          {
-            group: 'C. MENU PENGURUS PUSAT / SUPER ADMIN (KHUSUS HAK AKSES ADMIN)',
-            items: [
-              { name: '13. Super Admin (8 Sub-Tab Kendali)', func: 'Pusat kendali organisasi yang mencakup: (1) Verifikasi & Anggota (setujui/tolak pendaftar, jejak nama Admin penyetuju, kirim ulang kredensial WA, atur jabatan & hapus anggota permanen), (2) Transaksi Rekber, (3) E-Sertifikat QR, (4) Event & Kontes, (5) Bursa & Lelang, (6) Forum, (7) Branding & Pembayaran (logo, banner 1:1, rekening escrow, EmailJS), dan (8) Supabase Live & Backup JSON.' }
-            ]
-          }
-        ],
+        scannedPages,
+        scannedAdminTabs,
         orgStructure: {
           levels: ORG_REGIONAL_LEVELS.map(l => ({ label: l.value, desc: l.desc })),
           roles: ORG_POSITION_ROLES
@@ -4222,7 +4303,7 @@
 
       const { jsPDF } = window.jspdf;
       const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-      const bp = buildPortalSystemBlueprint();
+      const bp = scanLivePortalStructure();
       const b = window.state.branding || {};
 
       const pageW = doc.internal.pageSize.getWidth();
@@ -4236,9 +4317,9 @@
         doc.setFontSize(7.8);
         doc.setFont('helvetica', 'normal');
         doc.setTextColor(110, 125, 115);
-        doc.text(`${b.orgName || 'RUBI'} — ${b.orgFullName || 'Rumah Bonsai Indonesia'} | Dokumentasi Sistem & Panduan Pengguna`, marginL, 10);
+        doc.text(`${b.orgName || 'RUBI'} — ${b.orgFullName || 'Rumah Bonsai Indonesia'} | Hasil Pemindaian Otomatis Sistem & Panduan`, marginL, 10);
         doc.text(`Halaman ${pageNum}`, pageW - marginR, pageH - 10, { align: 'right' });
-        doc.text(`Auto-Generated: ${bp.generatedAt} • Build ${bp.buildVersion}`, marginL, pageH - 10);
+        doc.text(`Live-Scanned: ${bp.generatedAt} • Build ${bp.buildVersion}`, marginL, pageH - 10);
       };
 
       const checkY = (needed = 12) => {
@@ -4271,34 +4352,34 @@
       };
 
       const addBullet = (label, desc) => {
-        doc.setFontSize(8.8);
+        doc.setFontSize(8.7);
         const fullText = `• ${label}: ${desc}`;
         const lines = doc.splitTextToSize(fullText, maxW - 3);
-        checkY(lines.length * 4.2 + 2);
+        checkY(lines.length * 4.1 + 2);
         doc.setFont('helvetica', 'normal');
         doc.setTextColor(40, 52, 44);
         doc.text(lines, marginL + 2, y);
-        y += lines.length * 4.2 + 1.5;
+        y += lines.length * 4.1 + 1.4;
       };
 
       // Sampul / Header Dokumen
       doc.setFillColor(27, 94, 54);
       doc.roundedRect(marginL, 14, maxW, 36, 3, 3, 'F');
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(14);
+      doc.setFontSize(13.5);
       doc.setTextColor(255, 255, 255);
-      doc.text(`DOKUMENTASI SISTEM & PANDUAN LENGKAP PORTAL ${b.orgName || 'RUBI'}`, marginL + 6, 25);
+      doc.text(`PEMINDAIAN OTOMATIS MENU, FITUR & ALUR PORTAL ${b.orgName || 'RUBI'}`, marginL + 6, 25);
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(9.2);
-      doc.text(`${b.orgFullName || 'Rumah Bonsai Indonesia'} — Alur Daftar s/d Logout, Fungsi Menu & Fitur`, marginL + 6, 32);
+      doc.text(`${b.orgFullName || 'Rumah Bonsai Indonesia'} — Panduan Lengkap Daftar s/d Logout`, marginL + 6, 32);
       doc.setFontSize(8.2);
-      doc.text(`Dipindai Otomatis dari Konfigurasi Live • ${bp.generatedAt}`, marginL + 6, 41);
+      doc.text(`Dipindai Langsung (Live DOM & State Scanner) • ${bp.generatedAt}`, marginL + 6, 41);
 
       addHeaderFooter(1);
       y = 57;
 
-      // BAB 1: Ringkasan Konfigurasi & Statistik Live
-      addSectionTitle('BAB 1. IDENTITAS ORGANISASI & STATISTIK SISTEM TERKINI');
+      // BAB 1: Ringkasan Konfigurasi & Hasil Scan Menu Utama
+      addSectionTitle('BAB 1. IDENTITAS ORGANISASI, STATISTIK & MENU TERPINDAI');
       bp.orgSummary.forEach(item => addBullet(item.label, item.desc));
 
       // BAB 2: Alur Lengkap dari Pendaftaran Awal hingga Logout
@@ -4308,135 +4389,44 @@
         block.steps.forEach(st => addBullet(st.label, st.desc));
       });
 
-      // BAB 3: Katalog Lengkap Seluruh Menu & Fungsi Fitur
-      addSectionTitle('BAB 3. DAFTAR SELURUH MENU TERSEDIA & FUNGSI SETIAP FITUR');
-      bp.menusCatalog.forEach(cat => {
-        addSubTitle(cat.group);
-        cat.items.forEach(mn => addBullet(mn.name, mn.func));
+      // BAB 3: Hasil Pemindaian Langsung Seluruh Halaman (Publik & Portal Anggota)
+      addSectionTitle('BAB 3. HASIL PEMINDAIAN HALAMAN, TOMBOL & FITUR (PUBLIK & ANGGOTA)');
+      bp.scannedPages.forEach((pgItem, idx) => {
+        addSubTitle(`${idx + 1}. [${pgItem.group}] Menu ${pgItem.title}`);
+        addBullet('Fungsi Utama Halaman', pgItem.purpose);
+        if (pgItem.headings.length) {
+          addBullet('Bagian / Kartu Terdeteksi', pgItem.headings.join(' | '));
+        }
+        if (pgItem.buttons.length) {
+          addBullet('Tombol & Aksi Interaktif', pgItem.buttons.join(' • '));
+        }
+        if (pgItem.fields.length) {
+          addBullet('Input / Formulir Tersedia', pgItem.fields.join(', '));
+        }
       });
 
-      // BAB 4: Struktur Tingkat Kepengurusan & Jabatan Resmi
-      addSectionTitle('BAB 4. TINGKAT KEPENGURUSAN & JABATAN RESMI ORGANISASI');
-      addSubTitle('4.1 Tingkat Wilayah Kepengurusan');
+      // BAB 4: Hasil Pemindaian Langsung 8 Sub-Tab Super Admin
+      addSectionTitle('BAB 4. HASIL PEMINDAIAN 8 SUB-TAB KENDALI SUPER ADMIN');
+      bp.scannedAdminTabs.forEach(tabItem => {
+        addSubTitle(tabItem.title);
+        addBullet('Fungsi Pengelolaan', tabItem.purpose);
+        if (tabItem.buttons.length) {
+          addBullet('Tombol Kontrol Admin', tabItem.buttons.join(' • '));
+        }
+        if (tabItem.fields.length) {
+          addBullet('Formulir Konfigurasi', tabItem.fields.join(', '));
+        }
+      });
+
+      // BAB 5: Struktur Tingkat Kepengurusan & Jabatan Resmi
+      addSectionTitle('BAB 5. TINGKAT KEPENGURUSAN & JABATAN RESMI ORGANISASI');
+      addSubTitle('5.1 Tingkat Wilayah Kepengurusan');
       bp.orgStructure.levels.forEach(lv => addBullet(lv.label, lv.desc));
-      addSubTitle('4.2 Daftar Jabatan Resmi dalam Sistem');
+      addSubTitle('5.2 Daftar Jabatan Resmi dalam Sistem');
       addBullet('Jabatan Terdaftar', bp.orgStructure.roles.join(' | '));
 
       doc.save(`Panduan_Lengkap_Sistem_${b.orgName || 'RUBI'}_${todayFormatted()}.pdf`);
-      showToast('Buku Panduan Lengkap & Blueprint Sistem (PDF) berhasil diunduh!');
-    }
-
-    function downloadCompleteUserGuidePdf() {
-      if (!window.jspdf || !window.jspdf.jsPDF) {
-        showToast('Pustaka PDF sedang dimuat, coba klik kembali dalam beberapa detik.');
-        return;
-      }
-
-      const { jsPDF } = window.jspdf;
-      const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-      const b = window.state.branding;
-      const pg = window.state.paymentGateway;
-
-      const pageW = doc.internal.pageSize.getWidth();
-      const pageH = doc.internal.pageSize.getHeight();
-      const marginL = 16;
-      const marginR = 16;
-      const maxW = pageW - marginL - marginR;
-      let y = 20;
-
-      const addHeaderFooter = (pageNum) => {
-        doc.setFontSize(8);
-        doc.setFont('helvetica', 'normal');
-        doc.setTextColor(110, 125, 115);
-        doc.text(`${b.orgName} — ${b.orgFullName} | Panduan Resmi Pengguna Portal`, marginL, 10);
-        doc.text(`Halaman ${pageNum}`, pageW - marginR, pageH - 10, { align: 'right' });
-        doc.text(`Dicetak: ${todayFormatted()}`, marginL, pageH - 10);
-      };
-
-      const checkY = (needed = 12) => {
-        if (y + needed > pageH - 18) {
-          doc.addPage();
-          addHeaderFooter(doc.internal.getNumberOfPages());
-          y = 18;
-        }
-      };
-
-      const addSectionTitle = (title) => {
-        checkY(16);
-        y += 3;
-        doc.setFillColor(230, 242, 234);
-        doc.roundedRect(marginL, y - 5, maxW, 9, 2, 2, 'F');
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(11);
-        doc.setTextColor(27, 94, 54);
-        doc.text(title, marginL + 3, y + 1);
-        y += 9;
-      };
-
-      const addSubTitle = (sub) => {
-        checkY(10);
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(9.8);
-        doc.setTextColor(20, 33, 24);
-        doc.text(sub, marginL, y);
-        y += 5;
-      };
-
-      const addBullet = (label, desc) => {
-        doc.setFontSize(9);
-        const fullText = `• ${label}: ${desc}`;
-        const lines = doc.splitTextToSize(fullText, maxW - 3);
-        checkY(lines.length * 4.4 + 2);
-        doc.setFont('helvetica', 'normal');
-        doc.setTextColor(45, 58, 49);
-        doc.text(lines, marginL + 2, y);
-        y += lines.length * 4.4 + 1.5;
-      };
-
-      doc.setFillColor(27, 94, 54);
-      doc.roundedRect(marginL, 14, maxW, 34, 3, 3, 'F');
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(15);
-      doc.setTextColor(255, 255, 255);
-      doc.text(`BUKU PANDUAN LENGKAP PENGGUNA PORTAL ${b.orgName}`, marginL + 6, 26);
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(9.5);
-      doc.text(`${b.orgFullName} — Langkah demi Langkah (Login hingga Logout)`, marginL + 6, 33);
-      doc.setFontSize(8.5);
-      doc.text(`Sekretariat: ${b.contactEmail} | WhatsApp: +${b.contactWa}`, marginL + 6, 41);
-
-      addHeaderFooter(1);
-      y = 56;
-
-      addSectionTitle('BAB 1. PENDAFTARAN ANGGOTA BARU, LOGIN & LOGOUT');
-      addSubTitle('1.1 Langkah Pendaftaran Anggota & Pengajuan KTA QR');
-      addBullet('Langkah 1 (Buka Formulir)', 'Klik tombol "Daftar KTA" pada bilah atas kanan atau tombol "Daftar Anggota & KTA" di halaman Beranda.');
-      addBullet('Langkah 2 (Isi Biodata)', 'Lengkapi Nama Lengkap sesuai identitas, Email aktif, Nomor WhatsApp (diawali 62), Cabang Wilayah, dan Alamat Domisili.');
-      addBullet('Langkah 3 (Unggah Pas Foto)', 'Pilih pas foto formal/semi-formal berwarna (format JPG, PNG, atau WEBP).');
-      addBullet('Langkah 4 (Unggah Dokumen Identitas)', 'Lampirkan KTP, SIM, atau Surat Rekomendasi Pengurus Cabang (format PDF, JPG, PNG, atau WEBP maksimal 5 MB).');
-      addBullet('Langkah 5 (Kata Sandi & Persetujuan)', 'Buat kata sandi minimal 6 karakter, centang persetujuan Syarat & Ketentuan RUBI, lalu klik "Kirim Pengajuan KTA & Dokumen".');
-      addBullet('Langkah 6 (Verifikasi Pengurus)', 'Pengurus Pusat memeriksa berkas dan menerbitkan Nomor KTA resmi berformat RUBI-DD-MM-YYYY-XXXX.');
-
-      addSubTitle('1.2 Langkah Masuk Akun (Login) & Pemulihan Kata Sandi (OTP)');
-      addBullet('Langkah Login Instan', 'Klik tombol "Masuk" di bilah atas atau "Masuk Anggota" di bawah sidebar. Masukkan Email terdaftar, Nomor KTA, atau Nomor WhatsApp beserta Kata Sandi, lalu klik "Masuk ke Portal RUBI". Sistem otomatis menyinkronkan akun terbaru saat perpindahan akun di HP tanpa perlu refresh.');
-      addBullet('Lupa Kata Sandi (OTP WhatsApp & Email)', 'Pada modal Masuk, klik "Lupa Kata Sandi?", masukkan Email atau Nomor KTA terdaftar, lalu pilih "Kirim OTP via WhatsApp" atau "Kirim OTP via Email" (mendukung pengiriman otomatis EmailJS maupun aplikasi email). Masukkan 6 digit kode OTP dan kata sandi baru Anda.');
-
-      addSubTitle('1.3 Langkah Keluar Akun (Logout) dengan Aman');
-      addBullet('Langkah Logout', 'Setelah selesai menggunakan portal, klik tombol "Keluar" di pojok kanan atas layar. Status online Anda otomatis berubah menjadi offline dan sesi lokal dibersihkan.');
-
-      addSectionTitle('BAB 2. FUNGSI SELURUH MENU PUBLIK & PORTAL ANGGOTA');
-      addBullet('Beranda, Event, Forum & Bursa', 'Menampilkan informasi resmi organisasi, pendaftaran kontes dengan Juklak PDF, diskusi edukasi bonsai, etalase harga tetap, serta lelang open bid.');
-      addBullet('Verifikasi QR KTA & Seri Lintas Perangkat', 'Mengecek keaslian Nomor KTA, E-Sertifikat (CERT-RUBI-...), dan Akad Rekber (RKB-...) via kamera QR, unggah gambar QR, atau input manual. Pemindaian KTA langsung menyinkronkan database dan menampilkan kartu KTA beserta status "Anggota Resmi Rubi dan Sudah Terverifikasi".');
-      addBullet('Rekber 3 Pihak', `Transaksi aman dengan Rekening Escrow ${pg.bankName} (${pg.accountNumber} a.n. ${pg.accountHolder}) yang diawasi Admin Saksi dalam 4 tahap terstruktur (Kesepakatan, Bukti Transfer + Metadata Foto, Resi/Karantina, dan Pencairan/Mediasi).`);
-      addBullet('Chat RUBI, Status Ceklis & Bubble Chat', 'Obrolan real-time dengan daftar anggota online di panel kiri, pesan pribadi (DM), lampiran dokumen hingga 10 MB, Push Notification, serta indikator ceklis berjenjang: Ceklis 1 abu-abu (penerima offline), Ceklis 2 abu-abu (penerima online/tersampaikan), dan Ceklis 2 biru (sudah dibaca).');
-
-      addSectionTitle('BAB 3. KENDALI SUPER ADMIN & NOTIFIKASI PENDAFTARAN');
-      addBullet('Notifikasi Pendaftar Baru Otomatis', 'Setiap ada pendaftaran KTA baru masuk, seluruh perangkat Super Admin/Admin yang aktif otomatis menerima nada dering dan Push Notification browser.');
-      addBullet('Jejak Nama Admin Persetujuan', 'Saat salah satu Admin menyetujui pendaftar dan menerbitkan KTA, sistem mencatat nama akun, jabatan, serta waktu persetujuan Admin tersebut agar Admin lain dapat melihat lencana "Disetujui oleh [Nama Admin]".');
-      addBullet('Pengelolaan Anggota, Branding & Supabase Live', 'Super Admin dapat mengatur jabatan kepengurusan, menghapus akun anggota secara permanen, menerbitkan E-Sertifikat QR, mengatur EmailJS/Rekening Escrow/Banner 1:1, serta melakukan sinkronisasi dan backup JSON.');
-
-      doc.save(`Panduan_Lengkap_Portal_${b.orgName || 'RUBI'}.pdf`);
-      showToast('Buku Panduan Lengkap (PDF) berhasil diunduh!');
+      showToast('Buku Panduan Lengkap (Hasil Scan Menu, Halaman & Fitur) berhasil diunduh!');
     }
 
     function renderDashboardPage() {
