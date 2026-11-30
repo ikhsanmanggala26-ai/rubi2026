@@ -5,6 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>RUBI — Rumah Bonsai Indonesia</title>
   <link id="dynamicFavicon" rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%231b5e36'/><text x='16' y='22' font-size='16' font-weight='bold' text-anchor='middle' fill='white'>RB</text></svg>" />
+  <meta name="theme-color" content="#1b5e36" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta id="appleAppTitle" name="apple-mobile-web-app-title" content="RUBI" />
+  <link id="appleTouchIcon" rel="apple-touch-icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 180'><rect width='180' height='180' rx='36' fill='%231b5e36'/><text x='90' y='114' font-size='76' font-family='sans-serif' font-weight='bold' text-anchor='middle' fill='white'>RB</text></svg>" />
+  <link id="dynamicManifest" rel="manifest" href="" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <!-- Pustaka Supabase Realtime JS v2, QR Code ISO/IEC 18004, Pemindai Lintas Browser & Generator PDF -->
@@ -1139,7 +1146,7 @@
     /* =========================================================================
        BAGIAN 1: KONFIGURASI VERSI BUILD, KUNCI SUPABASE & UTILITAS UMUM
        ========================================================================= */
-    const APP_BUILD_VERSION = '2026.11.30-07';
+    const APP_BUILD_VERSION = '2026.11.30-08';
     const STORAGE_KEY = 'rubi_portal_state_v6';
     const SESSION_KEY = 'rubi_portal_session_v6';
     const SESSION_SIG_KEY = 'rubi_portal_session_sig_v6';
@@ -1177,7 +1184,8 @@
       upload: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>',
       printer: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>',
       info: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>',
-      fileDoc: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>'
+      fileDoc: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>',
+      smartphone: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>'
     };
 
     const ORG_REGIONAL_LEVELS = [
@@ -3079,6 +3087,11 @@
 
       const sbFooter = document.getElementById('sidebarFooter');
       if (sbFooter) {
+        const installBtnSidebar = !isRunningStandalonePwa() ? `
+          <button type="button" class="btn btn-outline btn-sm" style="width:100%;margin-top:8px;" onclick="triggerPwaInstall()" title="Instal Aplikasi di HP (Android & iPhone)">
+            ${ICONS.smartphone} <span class="nav-label">Instal di HP</span>
+          </button>
+        ` : '';
         if (user) {
           const initials = user.name.split(' ').map(s => s[0]).slice(0, 2).join('').toUpperCase();
           sbFooter.innerHTML = `
@@ -3091,12 +3104,14 @@
                 <div style="font-size:0.68rem;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(user.kta)}</div>
               </div>
             </div>
+            ${installBtnSidebar}
           `;
         } else {
           sbFooter.innerHTML = `
             <button class="btn btn-primary btn-sm" style="width:100%;" onclick="openLoginModal()" title="Masuk Anggota">
               ${ICONS.verify} <span class="nav-label">Masuk Anggota</span>
             </button>
+            ${installBtnSidebar}
           `;
         }
       }
@@ -3200,6 +3215,7 @@
                   ? `<button class="btn" style="background:#fff;color:#143d24;" onclick="navigateTo('dashboard')">Buka Dashboard Anggota</button>`
                   : `<button class="btn" style="background:#fff;color:#143d24;" onclick="openRegisterModal()">Daftar Anggota & KTA</button>`}
                 <button class="btn" style="background:rgba(255,255,255,0.15);color:#fff;border-color:rgba(255,255,255,0.3);" onclick="navigateTo('verify')">Verifikasi KTA & Sertifikat QR</button>
+                ${!isRunningStandalonePwa() ? `<button class="btn" style="background:rgba(255,255,255,0.15);color:#fff;border-color:rgba(255,255,255,0.3);" onclick="triggerPwaInstall()">${ICONS.smartphone} Instal Aplikasi di HP</button>` : ''}
               </div>
             </div>
             <div style="flex:0 0 auto;width:240px;max-width:100%;aspect-ratio:1/1;">
@@ -6244,6 +6260,179 @@ for all using (bucket_id = 'rubi-media') with check (bucket_id = 'rubi-media');`
     }
 
     /* =========================================================================
+       BAGIAN 10B: INSTALASI APLIKASI HP (PWA ANDROID & IPHONE / IPAD SAFARI)
+       ========================================================================= */
+    window._deferredInstallPrompt = null;
+
+    function isRunningStandalonePwa() {
+      try {
+        return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function isIosSafariDevice() {
+      const ua = navigator.userAgent || '';
+      return /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    }
+
+    async function buildPwaPngIconDataUrl(size = 512) {
+      const b = window.state.branding || {};
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+
+      ctx.fillStyle = '#1b5e36';
+      ctx.fillRect(0, 0, size, size);
+
+      if (b.logoUrl) {
+        const loaded = await new Promise((resolve) => {
+          const img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.onload = () => {
+            ctx.drawImage(img, 0, 0, size, size);
+            resolve(true);
+          };
+          img.onerror = () => resolve(false);
+          img.src = b.logoUrl;
+        });
+        if (loaded) return canvas.toDataURL('image/png');
+      }
+
+      const initials = (b.orgName || 'RB').slice(0, 2).toUpperCase();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `800 ${Math.round(size * 0.4)}px Inter, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(initials, size / 2, size / 2 + Math.round(size * 0.03));
+      return canvas.toDataURL('image/png');
+    }
+
+    async function setupPwaSupport() {
+      const b = window.state.branding || {};
+      const shortName = (b.orgName || 'RUBI').slice(0, 14);
+      const fullName = `${b.orgName || 'RUBI'} — ${b.orgFullName || 'Rumah Bonsai Indonesia'}`;
+
+      const appleTitle = document.getElementById('appleAppTitle');
+      if (appleTitle) appleTitle.setAttribute('content', shortName);
+
+      try {
+        const icon512 = await buildPwaPngIconDataUrl(512);
+        const icon192 = await buildPwaPngIconDataUrl(192);
+        const appleIcon = document.getElementById('appleTouchIcon');
+        if (appleIcon) appleIcon.href = icon192;
+
+        const manifestObj = {
+          name: fullName,
+          short_name: shortName,
+          description: b.tagline || 'Portal Resmi Komunitas Bonsai Indonesia',
+          start_url: window.location.href.split('#')[0],
+          scope: './',
+          display: 'standalone',
+          orientation: 'portrait-primary',
+          background_color: '#f4f6f4',
+          theme_color: '#1b5e36',
+          icons: [
+            { src: icon192, sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
+            { src: icon512, sizes: '512x512', type: 'image/png', purpose: 'any maskable' }
+          ]
+        };
+
+        const manifestBlob = new Blob([JSON.stringify(manifestObj)], { type: 'application/manifest+json' });
+        const manifestUrl = URL.createObjectURL(manifestBlob);
+        const linkEl = document.getElementById('dynamicManifest');
+        if (linkEl) linkEl.href = manifestUrl;
+      } catch (e) {}
+
+      if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === 'localhost')) {
+        try {
+          const swCode = `
+            self.addEventListener('install', (e) => { self.skipWaiting(); });
+            self.addEventListener('activate', (e) => { e.waitUntil(self.clients.claim()); });
+            self.addEventListener('fetch', (e) => {});
+          `;
+          const swBlob = new Blob([swCode], { type: 'application/javascript' });
+          const swUrl = URL.createObjectURL(swBlob);
+          navigator.serviceWorker.register(swUrl).catch(() => {});
+        } catch (e) {}
+      }
+
+      window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault();
+        window._deferredInstallPrompt = e;
+        renderSidebar();
+      });
+
+      window.addEventListener('appinstalled', () => {
+        window._deferredInstallPrompt = null;
+        closeModal();
+        showToast(`Aplikasi ${shortName} berhasil terinstal di layar utama HP Anda!`);
+        renderApp();
+      });
+    }
+
+    async function triggerPwaInstall() {
+      if (isRunningStandalonePwa()) {
+        showToast('Aplikasi sudah terinstal dan berjalan dalam mode layar penuh.');
+        return;
+      }
+      if (window._deferredInstallPrompt) {
+        try {
+          window._deferredInstallPrompt.prompt();
+          const choice = await window._deferredInstallPrompt.userChoice;
+          if (choice && choice.outcome === 'accepted') {
+            window._deferredInstallPrompt = null;
+          }
+          return;
+        } catch (e) {}
+      }
+      openInstallAppModal();
+    }
+
+    function openInstallAppModal() {
+      const b = window.state.branding || {};
+      const isIos = isIosSafariDevice();
+      openModal(`
+        <div class="card-header">
+          <div class="card-title">${ICONS.smartphone} Instal Aplikasi ${esc(b.orgName || 'RUBI')} di HP</div>
+          <button class="icon-btn" onclick="closeModal()">✕</button>
+        </div>
+        <p style="font-size:0.84rem;color:var(--text-muted);margin-bottom:14px;">
+          Pasang ikon <strong>${esc(b.orgFullName || 'RUBI')}</strong> di layar utama HP Anda agar dapat dibuka layar penuh tanpa bilah alamat browser.
+        </p>
+
+        <div style="display:flex;flex-direction:column;gap:12px;">
+          <div style="padding:12px;border-radius:12px;border:1.5px solid ${!isIos ? 'var(--primary)' : 'var(--border)'};background:${!isIos ? 'var(--primary-soft)' : 'var(--surface-2)'};">
+            <div style="font-weight:800;font-size:0.88rem;color:var(--primary);margin-bottom:6px;">1. Untuk HP Android (Chrome / Edge / Samsung Internet)</div>
+            ${window._deferredInstallPrompt
+              ? `<button type="button" class="btn btn-primary btn-sm" style="width:100%;margin-bottom:6px;" onclick="triggerPwaInstall()">Instal Sekarang ke Layar Utama Android</button>`
+              : `<ol style="padding-left:18px;margin:0;font-size:0.8rem;line-height:1.55;">
+                  <li>Ketuk tombol menu <strong>Titik Tiga (⋮)</strong> di pojok kanan atas browser Chrome.</li>
+                  <li>Pilih menu <strong>"Instal aplikasi"</strong> atau <strong>"Tambahkan ke Layar utama"</strong>.</li>
+                  <li>Ketuk <strong>Instal</strong> untuk memasang ikon <strong>${esc(b.orgName || 'RUBI')}</strong> di menu HP Anda.</li>
+                </ol>`}
+          </div>
+
+          <div style="padding:12px;border-radius:12px;border:1.5px solid ${isIos ? 'var(--primary)' : 'var(--border)'};background:${isIos ? 'var(--primary-soft)' : 'var(--surface-2)'};">
+            <div style="font-weight:800;font-size:0.88rem;color:var(--primary);margin-bottom:6px;">2. Untuk iPhone & iPad (Browser Safari)</div>
+            <ol style="padding-left:18px;margin:0;font-size:0.8rem;line-height:1.55;">
+              <li>Pastikan portal ini dibuka melalui browser <strong>Safari</strong> di iPhone/iPad.</li>
+              <li>Ketuk ikon <strong>Bagikan / Share (kotak dengan panah ke atas ↑)</strong> di bilah bawah Safari.</li>
+              <li>Gulir ke bawah lalu pilih <strong>"Tambah ke Layar Utama" (Add to Home Screen)</strong>.</li>
+              <li>Ketuk <strong>Tambah (Add)</strong> di pojok kanan atas.</li>
+            </ol>
+          </div>
+        </div>
+
+        <div style="margin-top:14px;display:flex;justify-content:flex-end;">
+          <button type="button" class="btn btn-primary btn-sm" onclick="closeModal()">Tutup Panduan</button>
+        </div>
+      `);
+    }
+
+    /* =========================================================================
        BAGIAN 11: RENDER UTAMA & INISIALISASI APLIKASI
        ========================================================================= */
     function renderModal() {
@@ -6311,6 +6500,7 @@ for all using (bucket_id = 'rubi-media') with check (bucket_id = 'rubi-media');`
     (async function bootApp() {
       restoreSeamlessViewState();
       await ensureDefaultPasswords();
+      await setupPwaSupport();
       renderApp();
       await initSupabaseRealtime();
 
