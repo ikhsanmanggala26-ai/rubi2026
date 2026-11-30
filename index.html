@@ -1321,6 +1321,44 @@
       }
     }
 
+    function triggerAdminRegistrationPushNotification(reg) {
+      playNotificationTone();
+      const title = 'Pendaftar KTA Baru RUBI';
+      const body = `${reg.name} (${reg.branch}) mengajukan pendaftaran KTA baru dan menunggu verifikasi Admin.`;
+      if ('Notification' in window && Notification.permission === 'granted') {
+        try {
+          const notif = new Notification(title, {
+            body: body,
+            tag: 'rubi-pending-reg-' + reg.id,
+            icon: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%231b5e36'/><text x='16' y='22' font-size='16' font-weight='bold' text-anchor='middle' fill='white'>RB</text></svg>"
+          });
+          notif.onclick = function () {
+            window.focus();
+            window.currentPage = 'admin';
+            window.currentAdminTab = 'members';
+            renderApp();
+            notif.close();
+          };
+        } catch (e) {}
+      }
+    }
+
+    function checkAndNotifyNewRegistrationsForAdmin(prevPendingIds) {
+      const user = getCurrentUser();
+      if (!user || !user.isAdmin) return;
+      const pendingList = window.state.pendingRegistrations || [];
+      let hasNewPending = false;
+      pendingList.forEach(reg => {
+        if (!prevPendingIds.has(reg.id)) {
+          hasNewPending = true;
+          triggerAdminRegistrationPushNotification(reg);
+        }
+      });
+      if (hasNewPending) {
+        showToast('Pendaftaran anggota baru masuk! Menunggu verifikasi Admin.');
+      }
+    }
+
     function sanitizeSupabaseUrl(rawUrl) {
       let clean = String(rawUrl || '').trim();
       if (!clean) return '';
@@ -2190,6 +2228,7 @@
       if (!forceHydrate && remoteTs <= localTs && localTs !== 0) return;
 
       const prevChatIds = new Set((window.state.chatMessages || []).map(m => m.id));
+      const prevPendingIds = new Set((window.state.pendingRegistrations || []).map(p => p.id));
       const prevRekberChatIds = new Set();
       (window.state.rekberTx || []).forEach(tx => {
         (tx.groupChat || []).forEach(gc => prevRekberChatIds.add(`${tx.id}:${gc.id}`));
@@ -2212,6 +2251,7 @@
       try { localStorage.setItem(STORAGE_KEY, JSON.stringify(window.state)); } catch (e) {}
 
       checkAndPushIncomingMessages(prevChatIds, prevRekberChatIds);
+      checkAndNotifyNewRegistrationsForAdmin(prevPendingIds);
 
       const activeEl = document.activeElement;
       const isTyping = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT');
@@ -5406,6 +5446,9 @@
                 <strong>${esc(m.name)}</strong> <span class="badge badge-green">${esc(m.kta)}</span><br/>
                 <span style="font-size:0.78rem;color:var(--text-muted);">${esc(m.regionalLevel || 'Anggota Cabang')} • ${esc(m.role)} • ${esc(m.branch)}</span><br/>
                 <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:5px;">
+                  ${m.approvedByName
+                    ? `<span class="badge badge-green" title="Diverifikasi oleh Pengurus">✓ Disetujui oleh ${esc(m.approvedByName)} (${esc(m.approvedByRole || 'Admin')})${m.approvedAt ? ' • ' + esc(m.approvedAt) : ''}</span>`
+                    : ''}
                   ${m.identityDocUrl
                     ? `<button type="button" class="btn btn-outline btn-sm" style="padding:3px 9px;font-size:0.72rem;" onclick="openDocumentPreviewModal('Dokumen Identitas — ${escJs(m.name)}', '${escJs(m.identityDocUrl)}', '${escJs(m.identityDocName || 'Identitas.pdf')}')">${ICONS.fileDoc} Dokumen Identitas</button>`
                     : `<span class="badge">Dokumen Identitas: -</span>`}
@@ -5719,6 +5762,10 @@ for all using (bucket_id = 'rubi-media') with check (bucket_id = 'rubi-media');`
     function approvePendingMember(pendId) {
       const idx = window.state.pendingRegistrations.findIndex(p => p.id === pendId);
       if (idx === -1) return;
+      const approver = getCurrentUser();
+      const approverName = approver ? approver.name : 'Super Admin';
+      const approverRole = approver ? (approver.role || 'Admin') : 'Admin';
+      const approvedAt = `${todayFormatted()} ${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}`;
       const p = window.state.pendingRegistrations[idx];
       const newKta = generateNextKtaNumber();
       window.state.members.push({
@@ -5735,6 +5782,9 @@ for all using (bucket_id = 'rubi-media') with check (bucket_id = 'rubi-media');`
         isWitness: false,
         status: 'Aktif',
         joinedDate: todayFormatted(),
+        approvedByName: approverName,
+        approvedByRole: approverRole,
+        approvedAt: approvedAt,
         photoUrl: p.photoUrl || '',
         identityDocUrl: p.identityDocUrl || '',
         identityDocName: p.identityDocName || '',
@@ -5743,9 +5793,9 @@ for all using (bucket_id = 'rubi-media') with check (bucket_id = 'rubi-media');`
         lastSeen: 0
       });
       window.state.pendingRegistrations.splice(idx, 1);
-      addNotification(`KTA resmi ${newKta} diterbitkan untuk ${p.name} (${p.branch}).`);
+      addNotification(`KTA resmi ${newKta} untuk ${p.name} (${p.branch}) telah disetujui oleh ${approverName} (${approverRole}).`);
       saveState(true);
-      showToast('Anggota disetujui! KTA diterbitkan: ' + newKta);
+      showToast(`Anggota disetujui oleh ${approverName}! KTA: ${newKta}`);
       renderApp();
     }
 
