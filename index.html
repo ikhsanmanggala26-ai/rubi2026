@@ -1883,6 +1883,11 @@
           accountHolder: 'Perkumpulan Rumah Bonsai Indonesia',
           qrisNote: 'Transfer wajib menyertakan 3 digit kode unik transaksi Rekber.'
         },
+        emailJsConfig: {
+          serviceId: '',
+          templateId: '',
+          publicKey: ''
+        },
         cloudConfig: {
           supabaseUrl: DEFAULT_SUPABASE_URL,
           supabaseAnonKey: DEFAULT_SUPABASE_ANON_KEY,
@@ -2125,6 +2130,7 @@
           ...parsed,
           branding: { ...def.branding, ...(parsed.branding || {}) },
           paymentGateway: { ...def.paymentGateway, ...(parsed.paymentGateway || {}) },
+          emailJsConfig: { ...def.emailJsConfig, ...(parsed.emailJsConfig || {}) },
           cloudConfig: mergedCloud
         };
       } catch (e) {
@@ -2584,59 +2590,67 @@
       const otpState = window._activeOtp || null;
       openModal(`
         <div class="card-header">
-          <div class="card-title">${ICONS.verify} Pemulihan Kata Sandi (OTP WhatsApp / Verifikasi)</div>
+          <div class="card-title">${ICONS.verify} Pemulihan Kata Sandi (OTP WhatsApp & Email)</div>
           <button class="icon-btn" onclick="window._activeOtp=null;closeModal()">✕</button>
         </div>
         ${!otpState ? `
           <p style="font-size:0.82rem;color:var(--text-muted);margin-bottom:12px;">
-            Masukkan Email atau Nomor KTA terdaftar Anda untuk mengirim kode OTP 6 digit.
+            Masukkan Email atau Nomor KTA terdaftar Anda, lalu pilih metode pengiriman kode OTP 6 digit (WhatsApp atau Email).
           </p>
-          <form onsubmit="requestPasswordOtp(event)">
+          <form onsubmit="requestPasswordOtp(event, 'whatsapp')">
             <div class="form-group">
               <label class="form-label">Email atau Nomor KTA Terdaftar</label>
               <input id="fpIdentifier" class="form-control" placeholder="Contoh: nama@email.com atau RUBI-01-01-2026-0001" required />
             </div>
-            <button type="submit" class="btn btn-primary" style="width:100%;">Kirim Kode OTP via WhatsApp</button>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <button id="fpBtnWa" type="submit" class="btn btn-primary" style="width:100%;">Kirim OTP via WhatsApp</button>
+              <button id="fpBtnEmail" type="button" class="btn btn-outline" style="width:100%;" onclick="requestPasswordOtp(event, 'email')">${ICONS.contact} Kirim OTP via Email</button>
+            </div>
           </form>
         ` : `
           <div style="padding:10px 12px;background:var(--primary-soft);border-radius:10px;font-size:0.8rem;color:var(--primary);margin-bottom:12px;">
-            Kode OTP 6 digit dibuat untuk <strong>${esc(otpState.maskedTarget)}</strong>.
+            Kode OTP 6 digit (${esc(otpState.channelLabel || 'Verifikasi')}) dibuat untuk <strong>${esc(otpState.maskedTarget)}</strong>.
             ${otpState.localNotice ? `<div style="margin-top:4px;font-weight:700;">${esc(otpState.localNotice)}</div>` : ''}
           </div>
           <form onsubmit="verifyOtpAndResetPassword(event)">
             <div class="form-group">
-              <label class="form-label">Masukkan 6 Digit Kode OTP</label>
-              <input id="fpOtpCode" class="form-control" maxlength="6" placeholder="Contoh: 482910 (6 digit angka OTP)" required />
+              <label class="form-label">Kode OTP 6 Digit</label>
+              <input id="fpOtpCode" class="form-control" maxlength="6" placeholder="Contoh: 123456" required />
             </div>
-            <div class="form-group">
-              <label class="form-label">Kata Sandi Baru</label>
-              <div class="pw-wrap">
-                <input id="fpNewPw" type="password" class="form-control" minlength="6" placeholder="Contoh: BonsaiBaru2026 (minimal 6 karakter)" required />
-                <button type="button" class="pw-toggle" onclick="togglePasswordVisibility('fpNewPw', this)">${ICONS.eye}</button>
+            <div class="grid-2">
+              <div class="form-group">
+                <label class="form-label">Kata Sandi Baru</label>
+                <div class="pw-wrap">
+                  <input id="fpNewPw" type="password" class="form-control" minlength="6" placeholder="Minimal 6 karakter" required />
+                  <button type="button" class="pw-toggle" onclick="togglePasswordVisibility('fpNewPw', this)">${ICONS.eye}</button>
+                </div>
               </div>
-            </div>
-            <div class="form-group">
-              <label class="form-label">Konfirmasi Kata Sandi Baru</label>
-              <div class="pw-wrap">
-                <input id="fpNewPwConfirm" type="password" class="form-control" minlength="6" placeholder="Contoh: BonsaiBaru2026 (ketik ulang sandi baru)" required />
-                <button type="button" class="pw-toggle" onclick="togglePasswordVisibility('fpNewPwConfirm', this)">${ICONS.eye}</button>
+              <div class="form-group">
+                <label class="form-label">Konfirmasi Sandi Baru</label>
+                <div class="pw-wrap">
+                  <input id="fpNewPwConfirm" type="password" class="form-control" minlength="6" placeholder="Ulangi sandi baru" required />
+                  <button type="button" class="pw-toggle" onclick="togglePasswordVisibility('fpNewPwConfirm', this)">${ICONS.eye}</button>
+                </div>
               </div>
             </div>
             <div style="display:flex;gap:8px;">
               <button type="button" class="btn btn-outline" onclick="window._activeOtp=null;openForgotPasswordModal()">Kirim Ulang</button>
-              <button type="submit" class="btn btn-primary" style="flex:1;">Verifikasi OTP & Simpan Sandi</button>
+              <button type="submit" class="btn btn-primary" style="flex:1;">Simpan Kata Sandi Baru</button>
             </div>
           </form>
         `}
-        <div style="margin-top:12px;text-align:center;">
-          <a href="javascript:void(0)" onclick="window._activeOtp=null;openLoginModal()" style="font-size:0.8rem;color:var(--text-muted);">← Kembali ke Halaman Masuk</a>
-        </div>
       `);
     }
 
-    async function requestPasswordOtp(e) {
-      e.preventDefault();
-      const idf = (document.getElementById('fpIdentifier').value || '').trim().toLowerCase();
+    async function requestPasswordOtp(e, channel = 'whatsapp') {
+      if (e) e.preventDefault();
+      const fpInp = document.getElementById('fpIdentifier');
+      const idf = (fpInp ? fpInp.value : '').trim().toLowerCase();
+      if (!idf) {
+        showToast('Masukkan Email atau Nomor KTA terdaftar terlebih dahulu.');
+        if (fpInp) fpInp.focus();
+        return;
+      }
       const member = window.state.members.find(
         m => m.email.toLowerCase() === idf || m.kta.toLowerCase() === idf
       );
@@ -2646,19 +2660,80 @@
       }
       const code = String(Math.floor(100000 + Math.random() * 900000));
       const otpHash = await sha256Hex(code + '|' + member.id);
+      const orgName = window.state.branding.orgName || 'RUBI';
+
+      if (channel === 'email') {
+        const emailBtn = document.getElementById('fpBtnEmail');
+        if (emailBtn) {
+          emailBtn.disabled = true;
+          emailBtn.textContent = 'Mengirim Email...';
+        }
+        const ejs = window.state.emailJsConfig || {};
+        let sentViaApi = false;
+
+        if (ejs.serviceId && ejs.templateId && ejs.publicKey) {
+          try {
+            const resp = await fetch('https://api.emailjs.com/api/v1.0/email/send', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                service_id: ejs.serviceId.trim(),
+                template_id: ejs.templateId.trim(),
+                user_id: ejs.publicKey.trim(),
+                template_params: {
+                  to_email: member.email,
+                  to_name: member.name,
+                  otp_code: code,
+                  kta_number: member.kta,
+                  org_name: orgName
+                }
+              })
+            });
+            if (resp.ok) sentViaApi = true;
+          } catch (err) {}
+        }
+
+        if (!sentViaApi) {
+          const subject = encodeURIComponent(`Kode OTP Reset Kata Sandi Portal ${orgName} (${member.kta})`);
+          const body = encodeURIComponent(
+            `Halo ${member.name},\n\nBerikut adalah kode OTP 6 digit untuk mengatur ulang kata sandi akun Portal ${orgName} (${member.kta}):\n\n${code}\n\nKode ini berlaku selama 10 menit. Abaikan pesan ini jika Anda tidak meminta pengaturan ulang kata sandi.`
+          );
+          try {
+            window.open(`mailto:${encodeURIComponent(member.email)}?subject=${subject}&body=${body}`, '_blank');
+          } catch (err) {}
+        }
+
+        window._activeOtp = {
+          memberId: member.id,
+          otpHash,
+          attempts: 0,
+          channelLabel: 'Email',
+          maskedTarget: member.email,
+          expiresAt: Date.now() + 10 * 60 * 1000,
+          localNotice: sentViaApi
+            ? `Kode OTP 6 digit telah dikirim otomatis ke kotak masuk ${member.email}.`
+            : `Kode OTP Email Anda: ${code}`
+        };
+        addNotification(`Permintaan OTP Email reset kata sandi untuk ${member.name} (${member.kta})`);
+        saveState(false);
+        openForgotPasswordModal();
+        return;
+      }
+
       const cleanPhone = String(member.phone || window.state.branding.contactWa || '').replace(/[^0-9]/g, '');
-      const waText = encodeURIComponent(`Kode OTP Reset Kata Sandi Portal ${window.state.branding.orgName} untuk ${member.name} (${member.kta}): *${code}* (Berlaku 10 menit).`);
+      const waText = encodeURIComponent(`Kode OTP Reset Kata Sandi Portal ${orgName} untuk ${member.name} (${member.kta}): *${code}* (Berlaku 10 menit).`);
       window.open(`https://wa.me/${cleanPhone}?text=${waText}`, '_blank', 'noopener');
 
       window._activeOtp = {
         memberId: member.id,
         otpHash,
         attempts: 0,
+        channelLabel: 'WhatsApp',
         maskedTarget: '+' + member.phone,
         expiresAt: Date.now() + 10 * 60 * 1000,
         localNotice: 'Kode OTP Anda: ' + code
       };
-      addNotification(`Permintaan OTP reset kata sandi untuk ${member.name} (${member.kta})`);
+      addNotification(`Permintaan OTP WhatsApp reset kata sandi untuk ${member.name} (${member.kta})`);
       saveState(false);
       openForgotPasswordModal();
     }
@@ -5481,6 +5556,7 @@
       } else if (tab === 'branding') {
         const b = window.state.branding;
         const pg = window.state.paymentGateway;
+        const ejs = window.state.emailJsConfig || {};
         tabHtml = `
           <form onsubmit="saveBrandingAndPaymentSettings(event)">
             <h3 style="font-size:0.96rem;font-weight:700;margin-bottom:10px;">Identitas Organisasi, Logo, Banner & Rekening Escrow</h3>
@@ -5522,6 +5598,24 @@
               <div class="form-group">
                 <label class="form-label">Nama Pemilik Rekening</label>
                 <input id="admAccHolder" class="form-control" value="${esc(pg.accountHolder)}" placeholder="Contoh: Perkumpulan Rumah Bonsai Indonesia" required />
+              </div>
+            </div>
+            <div style="padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--surface-2);margin-bottom:14px;">
+              <div style="font-weight:700;font-size:0.86rem;margin-bottom:4px;">Konfigurasi EmailJS Otomatis untuk OTP Email (Opsional)</div>
+              <div style="font-size:0.75rem;color:var(--text-muted);margin-bottom:10px;">Jika diisi, kode OTP lupa kata sandi otomatis terkirim ke inbox email anggota. Jika dikosongkan, portal tetap berjalan dengan mode fallback aplikasi email / kode langsung.</div>
+              <div class="grid-3">
+                <div class="form-group" style="margin-bottom:0;">
+                  <label class="form-label">EmailJS Service ID</label>
+                  <input id="admEjsService" class="form-control" value="${esc(ejs.serviceId || '')}" placeholder="Contoh: service_xxxxxxx" />
+                </div>
+                <div class="form-group" style="margin-bottom:0;">
+                  <label class="form-label">EmailJS Template ID</label>
+                  <input id="admEjsTemplate" class="form-control" value="${esc(ejs.templateId || '')}" placeholder="Contoh: template_xxxxxxx" />
+                </div>
+                <div class="form-group" style="margin-bottom:0;">
+                  <label class="form-label">EmailJS Public Key</label>
+                  <input id="admEjsPublic" class="form-control" value="${esc(ejs.publicKey || '')}" placeholder="Contoh: user_xxxxxxxxxxxx" />
+                </div>
               </div>
             </div>
             <button type="submit" class="btn btn-primary">Simpan Branding & Rekening Escrow</button>
@@ -5821,12 +5915,16 @@ for all using (bucket_id = 'rubi-media') with check (bucket_id = 'rubi-media');`
       e.preventDefault();
       const b = window.state.branding;
       const pg = window.state.paymentGateway;
+      window.state.emailJsConfig = window.state.emailJsConfig || {};
       b.orgName = document.getElementById('admOrgName').value.trim();
       b.orgFullName = document.getElementById('admOrgFull').value.trim();
       b.tagline = document.getElementById('admTagline').value.trim();
       pg.bankName = document.getElementById('admBankName').value.trim();
       pg.accountNumber = document.getElementById('admAccNum').value.trim();
       pg.accountHolder = document.getElementById('admAccHolder').value.trim();
+      window.state.emailJsConfig.serviceId = (document.getElementById('admEjsService')?.value || '').trim();
+      window.state.emailJsConfig.templateId = (document.getElementById('admEjsTemplate')?.value || '').trim();
+      window.state.emailJsConfig.publicKey = (document.getElementById('admEjsPublic')?.value || '').trim();
 
       const logoFile = document.getElementById('admLogoFile').files[0];
       if (logoFile) b.logoUrl = await readAndCompressImage(logoFile, 240);
