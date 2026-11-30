@@ -4148,17 +4148,22 @@
       addBullet('Langkah 6 (Verifikasi Pengurus)', 'Pengurus Pusat memeriksa berkas dan menerbitkan Nomor KTA resmi berformat RUBI-DD-MM-YYYY-XXXX.');
 
       addSubTitle('1.2 Langkah Masuk Akun (Login) & Pemulihan Kata Sandi (OTP)');
-      addBullet('Langkah Login', 'Klik tombol "Masuk" di bilah atas atau "Masuk Anggota" di bawah sidebar. Masukkan Email terdaftar, Nomor KTA, atau Nomor WhatsApp beserta Kata Sandi, lalu klik "Masuk ke Portal RUBI".');
-      addBullet('Lupa Kata Sandi (OTP)', 'Pada modal Masuk, klik "Lupa Kata Sandi?", masukkan Email atau Nomor KTA, lalu klik "Kirim Kode OTP via WhatsApp". Masukkan 6 digit kode OTP dan kata sandi baru Anda.');
+      addBullet('Langkah Login Instan', 'Klik tombol "Masuk" di bilah atas atau "Masuk Anggota" di bawah sidebar. Masukkan Email terdaftar, Nomor KTA, atau Nomor WhatsApp beserta Kata Sandi, lalu klik "Masuk ke Portal RUBI". Sistem otomatis menyinkronkan akun terbaru saat perpindahan akun di HP tanpa perlu refresh.');
+      addBullet('Lupa Kata Sandi (OTP WhatsApp & Email)', 'Pada modal Masuk, klik "Lupa Kata Sandi?", masukkan Email atau Nomor KTA terdaftar, lalu pilih "Kirim OTP via WhatsApp" atau "Kirim OTP via Email" (mendukung pengiriman otomatis EmailJS maupun aplikasi email). Masukkan 6 digit kode OTP dan kata sandi baru Anda.');
 
       addSubTitle('1.3 Langkah Keluar Akun (Logout) dengan Aman');
       addBullet('Langkah Logout', 'Setelah selesai menggunakan portal, klik tombol "Keluar" di pojok kanan atas layar. Status online Anda otomatis berubah menjadi offline dan sesi lokal dibersihkan.');
 
       addSectionTitle('BAB 2. FUNGSI SELURUH MENU PUBLIK & PORTAL ANGGOTA');
-      addBullet('Beranda, Event, Forum & Bursa', 'Menampilkan informasi resmi organisasi, pendaftaran kontes, diskusi edukasi bonsai, etalase harga tetap, serta lelang open bid.');
-      addBullet('Verifikasi QR & Seri', 'Mengecek keaslian Nomor KTA, E-Sertifikat (CERT-RUBI-...), dan Akad Rekber (RKB-...) via kamera QR, unggah gambar QR, atau input manual.');
-      addBullet('Rekber 3 Pihak', `Transaksi aman dengan Rekening Escrow ${pg.bankName} (${pg.accountNumber} a.n. ${pg.accountHolder}) yang diawasi Admin Saksi dalam 4 tahap terstruktur.`);
-      addBullet('Chat RUBI & Bubble Chat', 'Obrolan real-time dengan daftar anggota online di panel kiri, pesan pribadi (DM), lampiran dokumen hingga 10 MB, dan sinkronisasi penuh dengan Bubble Chat mengambang.');
+      addBullet('Beranda, Event, Forum & Bursa', 'Menampilkan informasi resmi organisasi, pendaftaran kontes dengan Juklak PDF, diskusi edukasi bonsai, etalase harga tetap, serta lelang open bid.');
+      addBullet('Verifikasi QR KTA & Seri Lintas Perangkat', 'Mengecek keaslian Nomor KTA, E-Sertifikat (CERT-RUBI-...), dan Akad Rekber (RKB-...) via kamera QR, unggah gambar QR, atau input manual. Pemindaian KTA langsung menyinkronkan database dan menampilkan kartu KTA beserta status "Anggota Resmi Rubi dan Sudah Terverifikasi".');
+      addBullet('Rekber 3 Pihak', `Transaksi aman dengan Rekening Escrow ${pg.bankName} (${pg.accountNumber} a.n. ${pg.accountHolder}) yang diawasi Admin Saksi dalam 4 tahap terstruktur (Kesepakatan, Bukti Transfer + Metadata Foto, Resi/Karantina, dan Pencairan/Mediasi).`);
+      addBullet('Chat RUBI, Status Ceklis & Bubble Chat', 'Obrolan real-time dengan daftar anggota online di panel kiri, pesan pribadi (DM), lampiran dokumen hingga 10 MB, Push Notification, serta indikator ceklis berjenjang: Ceklis 1 abu-abu (penerima offline), Ceklis 2 abu-abu (penerima online/tersampaikan), dan Ceklis 2 biru (sudah dibaca).');
+
+      addSectionTitle('BAB 3. KENDALI SUPER ADMIN & NOTIFIKASI PENDAFTARAN');
+      addBullet('Notifikasi Pendaftar Baru Otomatis', 'Setiap ada pendaftaran KTA baru masuk, seluruh perangkat Super Admin/Admin yang aktif otomatis menerima nada dering dan Push Notification browser.');
+      addBullet('Jejak Nama Admin Persetujuan', 'Saat salah satu Admin menyetujui pendaftar dan menerbitkan KTA, sistem mencatat nama akun, jabatan, serta waktu persetujuan Admin tersebut agar Admin lain dapat melihat lencana "Disetujui oleh [Nama Admin]".');
+      addBullet('Pengelolaan Anggota, Branding & Supabase Live', 'Super Admin dapat mengatur jabatan kepengurusan, menghapus akun anggota secara permanen, menerbitkan E-Sertifikat QR, mengatur EmailJS/Rekening Escrow/Banner 1:1, serta melakukan sinkronisasi dan backup JSON.');
 
       doc.save(`Panduan_Lengkap_Portal_${b.orgName || 'RUBI'}.pdf`);
       showToast('Buku Panduan Lengkap (PDF) berhasil diunduh!');
