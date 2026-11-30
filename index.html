@@ -1146,7 +1146,7 @@
     /* =========================================================================
        BAGIAN 1: KONFIGURASI VERSI BUILD, KUNCI SUPABASE & UTILITAS UMUM
        ========================================================================= */
-    const APP_BUILD_VERSION = '2026.11.30-08';
+    const APP_BUILD_VERSION = '2026.11.30-08-01';
     const STORAGE_KEY = 'rubi_portal_state_v6';
     const SESSION_KEY = 'rubi_portal_session_v6';
     const SESSION_SIG_KEY = 'rubi_portal_session_sig_v6';
@@ -2469,17 +2469,29 @@
     }
 
     function buildKtaCardHtml(member, withPrintBtn = true) {
+      const b = window.state.branding || {};
       const initials = member.name.split(' ').map(s => s[0]).slice(0, 2).join('').toUpperCase();
+      const orgShort = (b.orgName || 'RUBI').toUpperCase();
+      const watermarkHtml = b.logoUrl
+        ? `<img src="${esc(b.logoUrl)}" alt="" aria-hidden="true" style="position:absolute;right:16px;bottom:8px;width:148px;height:148px;object-fit:contain;opacity:0.16;pointer-events:none;user-select:none;filter:brightness(1.15);z-index:0;" />`
+        : `<div aria-hidden="true" style="position:absolute;right:14px;bottom:6px;width:144px;height:144px;border-radius:50%;border:3px solid rgba(255,255,255,0.13);display:flex;flex-direction:column;align-items:center;justify-content:center;opacity:0.14;pointer-events:none;user-select:none;z-index:0;">
+            <span style="font-size:2rem;font-weight:900;letter-spacing:0.06em;line-height:1;">${esc(orgShort)}</span>
+            <span style="font-size:0.52rem;font-weight:700;letter-spacing:0.12em;margin-top:4px;">INDONESIA</span>
+          </div>`;
       return `
         <div id="printableKtaArea" class="kta-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid rgba(255,255,255,0.2);padding-bottom:10px;">
-            <div>
-              <div style="font-weight:800;font-size:1rem;letter-spacing:0.02em;">${esc(window.state.branding.orgFullName)}</div>
-              <div style="font-size:0.7rem;opacity:0.85;">KARTU TANDA ANGGOTA RESMI</div>
+          ${watermarkHtml}
+          <div style="position:relative;z-index:1;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid rgba(255,255,255,0.2);padding-bottom:10px;">
+            <div style="display:flex;align-items:center;gap:9px;min-width:0;">
+              ${b.logoUrl ? `<img src="${esc(b.logoUrl)}" alt="${esc(orgShort)}" style="width:30px;height:30px;border-radius:7px;object-fit:cover;background:rgba(255,255,255,0.15);flex-shrink:0;" />` : ''}
+              <div style="min-width:0;">
+                <div style="font-weight:800;font-size:1rem;letter-spacing:0.02em;">${esc(b.orgFullName)}</div>
+                <div style="font-size:0.7rem;opacity:0.85;">KARTU TANDA ANGGOTA RESMI</div>
+              </div>
             </div>
             <span class="badge" style="background:rgba(255,255,255,0.2);color:#fff;">${esc(member.status)}</span>
           </div>
-          <div class="kta-card-grid">
+          <div class="kta-card-grid" style="position:relative;z-index:1;">
             <div class="kta-photo">
               ${member.photoUrl ? `<img src="${esc(member.photoUrl)}" alt="Foto KTA" />` : esc(initials)}
             </div>
