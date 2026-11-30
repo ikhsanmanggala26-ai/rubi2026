@@ -1139,7 +1139,7 @@
     /* =========================================================================
        BAGIAN 1: KONFIGURASI VERSI BUILD, KUNCI SUPABASE & UTILITAS UMUM
        ========================================================================= */
-    const APP_BUILD_VERSION = '2026.11.30-06';
+    const APP_BUILD_VERSION = '2026.11.30-07';
     const STORAGE_KEY = 'rubi_portal_state_v6';
     const SESSION_KEY = 'rubi_portal_session_v6';
     const SESSION_SIG_KEY = 'rubi_portal_session_sig_v6';
@@ -5460,6 +5460,7 @@
                 </div>
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-outline btn-sm" onclick="sendMemberCredentialsViaWa('${m.id}')" title="Kirim / Kirim Ulang Kredensial Login & Nomor KTA via WhatsApp">${ICONS.send} Kirim Kredensial WA</button>
                 <button class="btn btn-outline btn-sm" onclick="openEditMemberRoleModal('${m.id}')">${ICONS.edit} Atur Jabatan & Akses</button>
                 ${m.id !== user.id
                   ? `<button type="button" class="btn btn-danger btn-sm" onclick="openDeleteMemberModal('${m.id}')">${ICONS.trash} Hapus</button>`
@@ -5747,21 +5748,45 @@ for all using (bucket_id = 'rubi-media') with check (bucket_id = 'rubi-media');`
       return `
         <div class="card">
           <div class="card-header">
-            <div class="card-title">${ICONS.admin} Pusat Kendali Super Admin (Pengurus Pusat)</div>
+            <div class="card-title">${ICONS.admin} Panel Kendali Super Admin</div>
           </div>
           <div class="tabs">
             <button class="tab-btn ${tab === 'members' ? 'active' : ''}" onclick="switchAdminTab('members')">Verifikasi & Anggota (${window.state.pendingRegistrations.length})</button>
-            <button class="tab-btn ${tab === 'rekber' ? 'active' : ''}" onclick="switchAdminTab('rekber')">Pengawasan Rekber (${window.state.rekberTx.length})</button>
-            <button class="tab-btn ${tab === 'certs' ? 'active' : ''}" onclick="switchAdminTab('certs')">E-Sertifikat (${window.state.certificates.length})</button>
-            <button class="tab-btn ${tab === 'events' ? 'active' : ''}" onclick="switchAdminTab('events')">Event & Kontes (${window.state.events.length})</button>
+            <button class="tab-btn ${tab === 'rekber' ? 'active' : ''}" onclick="switchAdminTab('rekber')">Transaksi Rekber</button>
+            <button class="tab-btn ${tab === 'certs' ? 'active' : ''}" onclick="switchAdminTab('certs')">E-Sertifikat QR</button>
+            <button class="tab-btn ${tab === 'events' ? 'active' : ''}" onclick="switchAdminTab('events')">Event & Kontes</button>
             <button class="tab-btn ${tab === 'market' ? 'active' : ''}" onclick="switchAdminTab('market')">Bursa & Lelang</button>
-            <button class="tab-btn ${tab === 'forum' ? 'active' : ''}" onclick="switchAdminTab('forum')">Moderasi Forum</button>
+            <button class="tab-btn ${tab === 'forum' ? 'active' : ''}" onclick="switchAdminTab('forum')">Forum</button>
             <button class="tab-btn ${tab === 'branding' ? 'active' : ''}" onclick="switchAdminTab('branding')">Branding & Pembayaran</button>
             <button class="tab-btn ${tab === 'cloud' ? 'active' : ''}" onclick="switchAdminTab('cloud')">Supabase Live & Backup</button>
           </div>
           ${tabHtml}
         </div>
       `;
+    }
+
+    function sendMemberCredentialsViaWa(memberId) {
+      const m = window.state.members.find(x => x.id === memberId);
+      if (!m) return;
+      const b = window.state.branding || {};
+      const cleanPhone = normalizePhoneDigits(m.phone);
+      if (!cleanPhone) {
+        showToast('Nomor WhatsApp anggota tidak valid atau belum diisi.');
+        return;
+      }
+      const portalUrl = window.location.href.split('#')[0].split('?')[0];
+      const msg =
+        `Halo *${m.name}*,\n\n` +
+        `Selamat! Pengajuan keanggotaan Anda di *${b.orgFullName || 'Rumah Bonsai Indonesia'} (${b.orgName || 'RUBI'})* telah *DISETUJUI & TERVERIFIKASI*.\n\n` +
+        `Berikut detail kredensial masuk Portal Resmi ${b.orgName || 'RUBI'}:\n` +
+        `• *Nomor KTA Resmi:* ${m.kta}\n` +
+        `• *Cabang Wilayah:* ${m.branch}\n` +
+        `• *Identitas Login:* ${m.email} / ${m.kta} / +${cleanPhone}\n` +
+        `• *Kata Sandi:* Sesuai sandi yang Anda buat saat pendaftaran (gunakan fitur _Lupa Kata Sandi_ jika perlu mengatur ulang)\n` +
+        `• *Tautan Portal:* ${portalUrl}\n\n` +
+        `Salam lestari bonsai Nusantara!`;
+      window.open(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
+      showToast(`Membuka draf WhatsApp kredensial untuk ${m.name} (${m.kta})...`);
     }
 
     function approvePendingMember(pendId) {
@@ -5773,7 +5798,7 @@ for all using (bucket_id = 'rubi-media') with check (bucket_id = 'rubi-media');`
       const approvedAt = `${todayFormatted()} ${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}`;
       const p = window.state.pendingRegistrations[idx];
       const newKta = generateNextKtaNumber();
-      window.state.members.push({
+      const newMember = {
         id: 'mem-' + Date.now(),
         kta: newKta,
         name: p.name,
@@ -5796,11 +5821,13 @@ for all using (bucket_id = 'rubi-media') with check (bucket_id = 'rubi-media');`
         passwordHash: p.passwordHash || window.defaultAdminHash,
         online: false,
         lastSeen: 0
-      });
+      };
+      window.state.members.push(newMember);
       window.state.pendingRegistrations.splice(idx, 1);
       addNotification(`KTA resmi ${newKta} untuk ${p.name} (${p.branch}) telah disetujui oleh ${approverName} (${approverRole}).`);
       saveState(true);
       showToast(`Anggota disetujui oleh ${approverName}! KTA: ${newKta}`);
+      sendMemberCredentialsViaWa(newMember.id);
       renderApp();
     }
 
