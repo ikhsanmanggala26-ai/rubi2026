@@ -1146,7 +1146,7 @@
     /* =========================================================================
        BAGIAN 1: KONFIGURASI VERSI BUILD, KUNCI SUPABASE & UTILITAS UMUM
        ========================================================================= */
-    const APP_BUILD_VERSION = '2026.11.30-08.05';
+    const APP_BUILD_VERSION = '2026.11.30-06';
     const STORAGE_KEY = 'rubi_portal_state_v6';
     const SESSION_KEY = 'rubi_portal_session_v6';
     const SESSION_SIG_KEY = 'rubi_portal_session_sig_v6';
@@ -4518,8 +4518,13 @@
       const user = getCurrentUser();
       if (!user) return renderHomePage();
       const txList = window.state.rekberTx || [];
-      if (!window.activeRekberId && txList.length) window.activeRekberId = txList[0].id;
-      const activeTx = txList.find(t => t.id === window.activeRekberId) || txList[0] || null;
+      const isTxCompleted = (t) => Boolean(t && (t.isCompleted || String(t.statusLabel || '').startsWith('Selesai')));
+      const activeTxList = txList.filter(t => !isTxCompleted(t));
+      const completedTxList = txList.filter(t => isTxCompleted(t));
+      if (!window.activeRekberId && txList.length) {
+        window.activeRekberId = (activeTxList[0] || txList[0]).id;
+      }
+      const activeTx = txList.find(t => t.id === window.activeRekberId) || activeTxList[0] || txList[0] || null;
       const pg = window.state.paymentGateway;
 
       let detailHtml = '<p style="font-size:0.84rem;color:var(--text-muted);">Belum ada transaksi Rekber. Buat akad baru atau klik Beli via Rekber di Bursa.</p>';
@@ -4527,6 +4532,7 @@
         const myRole = getRekberUserRole(activeTx, user);
         const totalTransfer = Number(activeTx.amount || 0) + Number(activeTx.fee || 0);
         const step = Number(activeTx.step || 1);
+        const isCompleted = isTxCompleted(activeTx);
 
         detailHtml = `
           <div style="padding:14px;border:1px solid var(--border);border-radius:12px;background:var(--surface-2);margin-bottom:14px;">
@@ -4619,19 +4625,29 @@
               <div style="padding:12px;background:var(--surface);border:1px solid var(--border);border-radius:10px;margin-bottom:10px;">
                 <div style="font-weight:700;font-size:0.85rem;margin-bottom:4px;">Tahap 4: Pencairan Dana Bersih ke Penjual & Bukti Akad Resmi</div>
                 <div style="font-size:0.8rem;margin-bottom:8px;">Rekening Pencairan Penjual: <strong>${esc(activeTx.sellerBank || 'Belum dicantumkan penjual')}</strong></div>
-                ${(myRole === 'Penjual' || myRole === 'Admin Saksi') ? `
-                  <form onsubmit="submitSellerBankForPayout(event, '${activeTx.id}')" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-                    <input id="sellerBank-${activeTx.id}" class="form-control" style="flex:1;min-width:200px;" value="${esc(activeTx.sellerBank || '')}" placeholder="Contoh: BCA 1234567890 a.n. Rina Kusuma" required />
-                    <button type="submit" class="btn btn-outline btn-sm">Simpan Rekening Penjual</button>
-                  </form>
-                ` : ''}
-                ${myRole === 'Admin Saksi' ? `
-                  <form onsubmit="submitAdminPayoutProof(event, '${activeTx.id}')" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-                    <input id="payoutProof-${activeTx.id}" type="file" accept="image/*" class="form-control" style="flex:1;min-width:200px;" />
-                    <button type="submit" class="btn btn-primary btn-sm">${ICONS.check} Selesaikan & Cairkan Dana</button>
-                  </form>
-                ` : ''}
-                <button type="button" class="btn btn-outline btn-sm" onclick="openRekberReceiptModal('${activeTx.id}')">${ICONS.printer} Cetak Sertifikat / Kwitansi Akad Rekber</button>
+                ${isCompleted ? `
+                  <div style="padding:10px 12px;background:var(--primary-soft);border:1px solid var(--primary);border-radius:10px;margin-bottom:10px;font-size:0.8rem;color:var(--primary);font-weight:700;">
+                    ✓ Akad & Pencairan Dana Telah Selesai — Tombol pencairan dan ruang obrolan otomatis dikunci (Read-Only).
+                  </div>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    ${activeTx.payoutProofUrl ? `<button type="button" class="btn btn-outline btn-sm" onclick="openDocumentPreviewModal('Bukti Pencairan Dana — ${escJs(activeTx.id)}', '${escJs(activeTx.payoutProofUrl)}', 'Bukti_Pencairan_${escJs(activeTx.id)}.jpg')">${ICONS.eye} Lihat Bukti Pencairan</button>` : ''}
+                    <button type="button" class="btn btn-outline btn-sm" onclick="openRekberReceiptModal('${activeTx.id}')">${ICONS.printer} Cetak Sertifikat / Kwitansi Akad Rekber</button>
+                  </div>
+                ` : `
+                  ${(myRole === 'Penjual' || myRole === 'Admin Saksi') ? `
+                    <form onsubmit="submitSellerBankForPayout(event, '${activeTx.id}')" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                      <input id="sellerBank-${activeTx.id}" class="form-control" style="flex:1;min-width:200px;" value="${esc(activeTx.sellerBank || '')}" placeholder="Contoh: BCA 1234567890 a.n. Rina Kusuma" required />
+                      <button type="submit" class="btn btn-outline btn-sm">Simpan Rekening Penjual</button>
+                    </form>
+                  ` : ''}
+                  ${myRole === 'Admin Saksi' ? `
+                    <form onsubmit="submitAdminPayoutProof(event, '${activeTx.id}')" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                      <input id="payoutProof-${activeTx.id}" type="file" accept="image/*" class="form-control" style="flex:1;min-width:200px;" />
+                      <button id="payoutSubmitBtn-${activeTx.id}" type="submit" class="btn btn-primary btn-sm">${ICONS.check} Selesaikan & Cairkan Dana</button>
+                    </form>
+                  ` : ''}
+                  <button type="button" class="btn btn-outline btn-sm" onclick="openRekberReceiptModal('${activeTx.id}')">${ICONS.printer} Cetak Sertifikat / Kwitansi Akad Rekber</button>
+                `}
               </div>
             ` : ''}
           </div>
@@ -4673,19 +4689,27 @@
               }).join('')}
             </div>
 
-            <div id="rkbChatDocPreview-${activeTx.id}" style="display:none;padding:7px 12px;background:#d9fdd3;border-top:1px solid #b8e6b0;font-size:0.76rem;color:#111b21;align-items:center;justify-content:space-between;gap:8px;"></div>
-            <form onsubmit="sendRekberGroupChat(event, '${activeTx.id}')" class="wa-input-bar">
-              <label id="rkbChatDocBtn-${activeTx.id}" class="wa-circle-btn attach" title="Lampirkan Dokumen: MS Word, PDF, Excel, PPT, RAR/ZIP, Gambar (Maks. 10 MB)">
-                ${ICONS.fileDoc}
-                <input id="rkbChatDoc-${activeTx.id}" type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.ppt,.pptx,.rar,.zip,.7z,.txt,image/jpeg,image/png,image/webp,image/gif" style="display:none;" onchange="handleRekberChatDocSelect('${activeTx.id}', this)" />
-              </label>
-              <input id="rkbChatInp-${activeTx.id}" class="wa-input-pill" placeholder="Ketik pesan di grup rekber 3 pihak..." required />
-              <button type="submit" class="wa-circle-btn send" title="Kirim Pesan">${ICONS.send}</button>
-            </form>
+            ${isCompleted ? `
+              <div style="background:#f0f2f5;padding:11px 14px;border-top:1px solid #d1d7db;font-size:0.78rem;color:#54656f;text-align:center;font-weight:600;">
+                🔒 Transaksi Rekber telah selesai & dikunci — riwayat chat hanya dapat dilihat (Read-Only).
+              </div>
+            ` : `
+              <div id="rkbChatDocPreview-${activeTx.id}" style="display:none;padding:7px 12px;background:#d9fdd3;border-top:1px solid #b8e6b0;font-size:0.76rem;color:#111b21;align-items:center;justify-content:space-between;gap:8px;"></div>
+              <form onsubmit="sendRekberGroupChat(event, '${activeTx.id}')" class="wa-input-bar">
+                <label id="rkbChatDocBtn-${activeTx.id}" class="wa-circle-btn attach" title="Lampirkan Dokumen: MS Word, PDF, Excel, PPT, RAR/ZIP, Gambar (Maks. 10 MB)">
+                  ${ICONS.fileDoc}
+                  <input id="rkbChatDoc-${activeTx.id}" type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.ppt,.pptx,.rar,.zip,.7z,.txt,image/jpeg,image/png,image/webp,image/gif" style="display:none;" onchange="handleRekberChatDocSelect('${activeTx.id}', this)" />
+                </label>
+                <input id="rkbChatInp-${activeTx.id}" class="wa-input-pill" placeholder="Ketik pesan di grup rekber 3 pihak..." required />
+                <button type="submit" class="wa-circle-btn send" title="Kirim Pesan">${ICONS.send}</button>
+              </form>
+            `}
           </div>
-          <div class="form-hint" style="margin-top:6px;">
-            <strong>Format Lampiran Chat Rekber:</strong> MS Word (<code>.doc/.docx</code>), PDF (<code>.pdf</code>), Excel (<code>.xls/.xlsx/.csv</code>), PowerPoint (<code>.ppt/.pptx</code>), Arsip (<code>.rar/.zip/.7z</code>), Teks (<code>.txt</code>), & Gambar (<code>JPG/PNG/WEBP</code>) • Maks. <strong>10 MB</strong>.
-          </div>
+          ${isCompleted ? '' : `
+            <div class="form-hint" style="margin-top:6px;">
+              <strong>Format Lampiran Chat Rekber:</strong> MS Word (<code>.doc/.docx</code>), PDF (<code>.pdf</code>), Excel (<code>.xls/.xlsx/.csv</code>), PowerPoint (<code>.ppt/.pptx</code>), Arsip (<code>.rar/.zip/.7z</code>), Teks (<code>.txt</code>), & Gambar (<code>JPG/PNG/WEBP</code>) • Maks. <strong>10 MB</strong>.
+            </div>
+          `}
         `;
       }
 
@@ -4698,9 +4722,27 @@
               <button class="btn btn-primary btn-sm" onclick="openNewRekberModal()">${ICONS.plus} Buat Akad Rekber Baru</button>
             </div>
           </div>
-          <div class="tabs">
-            ${txList.map(t => `<button class="tab-btn ${activeTx && activeTx.id === t.id ? 'active' : ''}" onclick="window.activeRekberId='${t.id}';renderApp()">${esc(t.id)} (${esc(t.itemTitle.slice(0, 18))})</button>`).join('')}
+
+          <div style="margin-bottom:10px;">
+            <div style="font-size:0.75rem;font-weight:700;color:var(--primary);text-transform:uppercase;letter-spacing:0.04em;margin-bottom:6px;">
+              Transaksi Rekber Berjalan (${activeTxList.length})
+            </div>
+            <div class="tabs" style="margin-bottom:8px;">
+              ${activeTxList.map(t => `<button class="tab-btn ${activeTx && activeTx.id === t.id ? 'active' : ''}" onclick="window.activeRekberId='${t.id}';renderApp()">${esc(t.id)} (${esc(t.itemTitle.slice(0, 18))})</button>`).join('') || '<span style="font-size:0.78rem;color:var(--text-muted);">Tidak ada transaksi rekber aktif.</span>'}
+            </div>
           </div>
+
+          ${completedTxList.length ? `
+            <details style="margin-bottom:14px;padding:10px 12px;border:1px solid var(--border);border-radius:12px;background:var(--surface-2);" ${activeTx && isTxCompleted(activeTx) ? 'open' : ''}>
+              <summary style="cursor:pointer;font-size:0.78rem;font-weight:700;color:var(--text-muted);user-select:none;">
+                ✓ Rekber Selesai (${completedTxList.length} Transaksi Terarsip) — Klik untuk melihat daftar
+              </summary>
+              <div class="tabs" style="margin-top:10px;margin-bottom:0;border-bottom:none;padding-bottom:0;">
+                ${completedTxList.map(t => `<button class="tab-btn ${activeTx && activeTx.id === t.id ? 'active' : ''}" onclick="window.activeRekberId='${t.id}';renderApp()">✓ ${esc(t.id)} (${esc(t.itemTitle.slice(0, 18))})</button>`).join('')}
+              </div>
+            </details>
+          ` : ''}
+
           ${detailHtml}
         </div>
       `;
@@ -4959,6 +5001,7 @@
         tx.statusLabel = '4. Pencairan Dana ke Penjual';
       } else {
         tx.step = 4;
+        tx.isCompleted = true;
         tx.statusLabel = 'Selesai (Refund ke Pembeli)';
       }
       tx.groupChat.push({
@@ -4979,6 +5022,10 @@
       const tx = window.state.rekberTx.find(t => t.id === txId);
       const inp = document.getElementById('sellerBank-' + txId);
       if (!user || !tx || !inp) return;
+      if (tx.isCompleted || String(tx.statusLabel || '').startsWith('Selesai')) {
+        showToast('Transaksi Rekber ini sudah selesai dan terkunci.');
+        return;
+      }
       tx.sellerBank = inp.value.trim();
       tx.groupChat.push({
         id: 'rc-' + Date.now(),
@@ -4997,83 +5044,41 @@
       const user = getCurrentUser();
       const tx = window.state.rekberTx.find(t => t.id === txId);
       const inp = document.getElementById('payoutProof-' + txId);
+      const btn = document.getElementById('payoutSubmitBtn-' + txId);
       if (!user || !tx) return;
-      const proofUrl = (inp && inp.files[0]) ? await readAndCompressImage(inp.files[0], 720) : '';
-      tx.payoutProofUrl = proofUrl;
-      tx.statusLabel = 'Selesai (Dana Cair ke Penjual)';
-      tx.groupChat.push({
-        id: 'rc-' + Date.now(),
-        role: 'Admin Saksi',
-        senderName: user.name,
-        text: `Dana bersih ${formatRupiah(tx.amount)} telah dicairkan ke ${tx.sellerBank || tx.sellerName}. Transaksi Rekber SELESAI.`,
-        proofUrl,
-        time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
-      });
-      saveState(true);
-      showToast('Pencairan dana dicatat & transaksi selesai!');
-      renderApp();
-    }
-
-    function openRekberReceiptModal(txId) {
-      const tx = window.state.rekberTx.find(t => t.id === txId);
-      if (!tx) return;
-      const b = window.state.branding;
-      openModal(`
-        <div class="card-header">
-          <div class="card-title">${ICONS.printer} Sertifikat Akad Rekber ${esc(tx.id)}</div>
-          <button class="icon-btn" onclick="closeModal()">✕</button>
-        </div>
-        <div id="printableRekberReceiptArea" style="border:2px solid var(--primary);border-radius:14px;padding:18px;background:#fff;">
-          <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:10px;margin-bottom:10px;">
-            <div>
-              <div style="font-weight:800;font-size:1rem;color:var(--primary);">${esc(b.orgFullName)}</div>
-              <div style="font-size:0.76rem;color:var(--text-muted);">BUKTI AKAD REKBER ESCROW 3 PIHAK</div>
-            </div>
-            ${generateQrSvg(buildVerifyQrPayload(tx.id), 66)}
-          </div>
-          <div style="font-size:0.84rem;line-height:1.6;">
-            <div><strong>No. Akad:</strong> ${esc(tx.id)}</div>
-            <div><strong>Objek Transaksi:</strong> ${esc(tx.itemTitle)}</div>
-            <div><strong>Pembeli:</strong> ${esc(tx.buyerName)} (${esc(tx.buyerKta)})</div>
-            <div><strong>Penjual:</strong> ${esc(tx.sellerName)} (${esc(tx.sellerKta)})</div>
-            <div><strong>Admin Saksi:</strong> ${esc(tx.witnessName)}</div>
-            <div><strong>Nominal Bersih:</strong> ${formatRupiah(tx.amount)} (Fee: ${formatRupiah(tx.fee)})</div>
-            <div><strong>Status Akhir:</strong> ${esc(tx.statusLabel)}</div>
-          </div>
-        </div>
-        <div style="margin-top:12px;">
-          <button type="button" class="btn btn-primary btn-sm" onclick="triggerFocusedPrint()">${ICONS.printer} Cetak / Simpan PDF Kwitansi</button>
-        </div>
-      `);
-    }
-
-    function handleRekberChatDocSelect(txId, inputEl) {
-      const previewEl = document.getElementById('rkbChatDocPreview-' + txId);
-      const file = inputEl && inputEl.files && inputEl.files[0];
-      if (!previewEl) return;
-      if (!file) {
-        previewEl.style.display = 'none';
-        previewEl.innerHTML = '';
+      if (tx.isCompleted || String(tx.statusLabel || '').startsWith('Selesai')) {
+        showToast('Transaksi Rekber ini sudah selesai & terkunci.');
         return;
       }
-      const sizeKb = (file.size / 1024).toFixed(1);
-      const meta = getFileFormatMeta(file.name, '');
-      previewEl.style.display = 'flex';
-      previewEl.innerHTML = `
-        <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-          <strong>${esc(meta.label)}:</strong> ${esc(file.name)} (${sizeKb} KB)
-        </span>
-        <button type="button" class="btn btn-outline btn-sm" style="padding:2px 8px;font-size:0.72rem;" onclick="clearRekberChatDoc('${txId}')">Batal</button>
-      `;
-    }
+      window._submittingPayoutMap = window._submittingPayoutMap || {};
+      if (window._submittingPayoutMap[txId]) return;
 
-    function clearRekberChatDoc(txId) {
-      const inp = document.getElementById('rkbChatDoc-' + txId);
-      const previewEl = document.getElementById('rkbChatDocPreview-' + txId);
-      if (inp) inp.value = '';
-      if (previewEl) {
-        previewEl.style.display = 'none';
-        previewEl.innerHTML = '';
+      window._submittingPayoutMap[txId] = true;
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Memproses & Mengunci...';
+      }
+
+      try {
+        const proofUrl = (inp && inp.files[0]) ? await readAndCompressImage(inp.files[0], 720) : '';
+        tx.payoutProofUrl = proofUrl;
+        tx.isCompleted = true;
+        tx.statusLabel = 'Selesai (Dana Cair ke Penjual)';
+        tx.groupChat.push({
+          id: 'rc-' + Date.now(),
+          role: 'Admin Saksi',
+          senderName: user.name,
+          text: `Dana bersih ${formatRupiah(tx.amount)} telah dicairkan ke ${tx.sellerBank || tx.sellerName}. Transaksi Rekber SELESAI & chat dikunci.`,
+          proofUrl,
+          time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+        });
+        saveState(true);
+        showToast('Pencairan dana dicatat, chat dikunci & dipindah ke Rekber Selesai!');
+        renderApp();
+      } catch (err) {
+        showToast(err.message || 'Gagal memproses pencairan dana.');
+      } finally {
+        window._submittingPayoutMap[txId] = false;
       }
     }
 
@@ -5085,6 +5090,10 @@
       const docInp = document.getElementById('rkbChatDoc-' + txId);
       const docFile = docInp && docInp.files && docInp.files[0];
       if (!user || !tx || !inp || (!inp.value.trim() && !docFile)) return;
+      if (tx.isCompleted || String(tx.statusLabel || '').startsWith('Selesai')) {
+        showToast('Transaksi Rekber telah selesai. Ruang chat hanya dapat dilihat (Read-Only).');
+        return;
+      }
       try {
         let docInfo = { url: '', name: '' };
         if (docFile) {
