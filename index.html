@@ -815,36 +815,6 @@
 
     .quick-chat-panel.open { opacity: 1; transform: scale(1) translateY(0); pointer-events: auto; }
 
-    /* Guide Card */
-    .guide-card {
-      background: var(--surface-2);
-      border: 1px dashed var(--border);
-      border-radius: var(--radius);
-      padding: 18px 20px;
-      margin-top: 16px;
-    }
-
-    .guide-title {
-      font-size: 0.9rem;
-      font-weight: 700;
-      color: var(--primary);
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      margin-bottom: 10px;
-    }
-
-    .guide-list {
-      padding-left: 20px;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      font-size: 0.82rem;
-      color: var(--text-muted);
-    }
-
-    .guide-list li strong { color: var(--text); }
-
     /* Modal & Toast */
     .modal-backdrop {
       position: fixed;
@@ -911,7 +881,6 @@
       -webkit-tap-highlight-color: transparent;
     }
 
-    /* Perlindungan anti-overflow untuk URL, nomor seri & teks panjang di layar HP */
     .card, .wa-bubble, .modal-card, .kta-card, pre, code {
       overflow-wrap: anywhere;
       word-break: break-word;
@@ -1050,9 +1019,9 @@
     /* =========================================================================
        BAGIAN 1: KONFIGURASI SUPABASE REALTIME, IKON & UTILITAS UMUM
        ========================================================================= */
-    const STORAGE_KEY = 'rubi_portal_state_v5';
-    const SESSION_KEY = 'rubi_portal_session_v5';
-    const SESSION_SIG_KEY = 'rubi_portal_session_sig_v5';
+    const STORAGE_KEY = 'rubi_portal_state_v6';
+    const SESSION_KEY = 'rubi_portal_session_v6';
+    const SESSION_SIG_KEY = 'rubi_portal_session_sig_v6';
 
     const DEFAULT_SUPABASE_URL = 'https://hdvddnnsahnemxsjvoib.supabase.co';
     const DEFAULT_SUPABASE_ANON_KEY = 'sb_publishable_TlATk8ytbd_2v51VNkrXwQ_t8xHnWqs';
@@ -1128,6 +1097,47 @@
     window.supabaseChannel = null;
     window.supabasePollTimer = null;
     window.supabaseLiveStatus = 'Menunggu Kredensial Supabase';
+    window._hasHydratedFromCloud = false;
+    window._pendingPush = false;
+    window._pushRetryTimer = null;
+    window._heartbeatTimer = null;
+
+    const ONLINE_TIMEOUT_MS = 75000;
+
+    function isMemberOnline(member) {
+      if (!member || !member.online) return false;
+      const lastSeen = Number(member.lastSeen || 0);
+      if (lastSeen > 0) {
+        return (Date.now() - lastSeen) <= ONLINE_TIMEOUT_MS;
+      }
+      return true;
+    }
+
+    function sendPresenceHeartbeat(immediatePush = false) {
+      const user = getCurrentUser();
+      if (!user) return;
+      const now = Date.now();
+      const wasOffline = !isMemberOnline(user);
+      user.online = true;
+      user.lastSeen = now;
+      if (immediatePush || wasOffline) {
+        saveState(true);
+      } else {
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(window.state)); } catch (e) {}
+        if (window.supabaseClient && window.state.cloudConfig && window.state.cloudConfig.autoSync) {
+          pushToSupabase(true);
+        }
+      }
+    }
+
+    function startPresenceHeartbeat() {
+      clearInterval(window._heartbeatTimer);
+      window._heartbeatTimer = setInterval(() => {
+        if (getCurrentUser()) {
+          sendPresenceHeartbeat(false);
+        }
+      }, 25000);
+    }
 
     /* =========================================================================
        BAGIAN 1B: PUSH NOTIFICATION BROWSER & DETEKSI PESAN BARU
@@ -1382,14 +1392,12 @@
     async function ensureDefaultPasswords() {
       const h = await sha256Hex('rubi2026');
       window.defaultAdminHash = h;
-      let changed = false;
       window.state.members.forEach(m => {
         if (!m.passwordHash || (m.email === 'admin@rubi.or.id' && m.passwordHash.length < 16)) {
           m.passwordHash = h;
-          changed = true;
         }
       });
-      if (changed) saveState(false);
+      // Jangan ubah _updatedAt di sini agar perangkat baru tetap menarik data terbaru dari Supabase!
     }
 
     /* =========================================================================
@@ -2049,17 +2057,19 @@
       clearInterval(window.supabasePollTimer);
       updateLiveIndicator(true, 'Supabase HTTPS Live Sync • Tersambung');
       window.supabasePollTimer = setInterval(() => {
-        if (window.supabaseClient && !window._isPushingSupabase) {
+        if (window.supabaseClient && !window._isPushingSupabase && !window._pendingPush) {
           pullFromSupabase(true);
         }
       }, 4500);
     }
 
-    async function applyIncomingRemotePayload(remotePayload, notifyUser = false) {
+    async function applyIncomingRemotePayload(remotePayload, notifyUser = false, forceHydrate = false) {
       if (!remotePayload || !Array.isArray(remotePayload.members)) return;
+      if (window._pendingPush || window._isPushingSupabase) return;
+
       const remoteTs = Number(remotePayload._updatedAt || 0);
       const localTs = Number(window.state._updatedAt || 0);
-      if (remoteTs <= localTs && localTs !== 0) return;
+      if (!forceHydrate && window._hasHydratedFromCloud && remoteTs <= localTs && localTs !== 0) return;
 
       const prevChatIds = new Set((window.state.chatMessages || []).map(m => m.id));
       const prevRekberChatIds = new Set();
@@ -2073,6 +2083,7 @@
       window.state = {
         ...def,
         ...remotePayload,
+        _updatedAt: remoteTs || Date.now(),
         branding: { ...def.branding, ...(remotePayload.branding || {}) },
         paymentGateway: { ...def.paymentGateway, ...(remotePayload.paymentGateway || {}) },
         cloudConfig: { ...def.cloudConfig, ...(remotePayload.cloudConfig || {}) }
@@ -2080,6 +2091,8 @@
       if (keepUrl) window.state.cloudConfig.supabaseUrl = keepUrl;
       if (keepKey) window.state.cloudConfig.supabaseAnonKey = keepKey;
       window.state.cloudConfig.lastSync = new Date().toLocaleTimeString('id-ID');
+      window._hasHydratedFromCloud = true;
+
       await ensureDefaultPasswords();
       try { localStorage.setItem(STORAGE_KEY, JSON.stringify(window.state)); } catch (e) {}
 
@@ -2089,6 +2102,15 @@
       const isTyping = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT');
       if (!isTyping) {
         renderApp();
+      } else {
+        // Perbarui kotak pesan chat secara langsung tanpa menghapus teks yang sedang diketik
+        if (window.currentPage === 'chat') {
+          updateMainChatMessagesOnly();
+        }
+        if (window.quickChatOpen) {
+          updateQuickChatMessagesOnly();
+        }
+        renderSidebar();
       }
       if (notifyUser) showToast('Pembaruan real-time diterima dari Supabase.');
     }
@@ -2119,7 +2141,8 @@
         window.supabaseClient = window.supabase.createClient(url, anonKey);
         updateLiveIndicator(false, 'Menghubungkan Supabase Live...');
 
-        await pullFromSupabase(true);
+        // Tarik paksa data terbaru saat pertama kali aplikasi dibuka di perangkat ini
+        await pullFromSupabase(true, true);
 
         const wsProbeUrl = url.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:') + '/realtime/v1/websocket';
         const wsAllowed = canOpenWebSocket(wsProbeUrl);
@@ -2136,11 +2159,11 @@
               'postgres_changes',
               { event: '*', schema: 'public', table: 'rubi_portal_state', filter: `id=eq.${SUPABASE_STATE_ROW_ID}` },
               async (payload) => {
-                if (window._isPushingSupabase) return;
+                if (window._isPushingSupabase || window._pendingPush) return;
                 const row = payload && payload.new;
                 if (row && row.payload) {
                   updateLiveIndicator(true, 'Supabase Live Realtime • ' + new Date().toLocaleTimeString('id-ID'));
-                  await applyIncomingRemotePayload(row.payload, false);
+                  await applyIncomingRemotePayload(row.payload, false, false);
                 }
               }
             )
@@ -2160,6 +2183,15 @@
       }
     }
 
+    function schedulePushRetry() {
+      clearTimeout(window._pushRetryTimer);
+      window._pushRetryTimer = setTimeout(() => {
+        if (window._pendingPush && window.supabaseClient) {
+          pushToSupabase(true);
+        }
+      }, 3500);
+    }
+
     function saveState(triggerCloud = false) {
       window.state._updatedAt = Date.now();
       try {
@@ -2174,6 +2206,7 @@
         }
       }
       if (triggerCloud && window.supabaseClient && window.state.cloudConfig && window.state.cloudConfig.autoSync) {
+        window._pendingPush = true;
         pushToSupabase(true);
       }
     }
@@ -2183,9 +2216,16 @@
         if (!silent) showToast('Supabase belum terhubung. Simpan Project URL & Publishable Key terlebih dahulu.');
         return;
       }
+      if (window._isPushingSupabase) {
+        window._pendingPush = true;
+        return;
+      }
       window._isPushingSupabase = true;
+      window._pendingPush = false;
+      updateLiveIndicator(true, 'Menyinkronkan data ke Supabase...');
+
       const syncTime = new Date().toLocaleTimeString('id-ID');
-      window.state._updatedAt = Date.now();
+      if (!window.state._updatedAt) window.state._updatedAt = Date.now();
       window.state.cloudConfig.lastSync = syncTime;
 
       const cleanPayload = JSON.parse(JSON.stringify(window.state));
@@ -2204,18 +2244,24 @@
           );
 
         if (error) throw error;
+        window._hasHydratedFromCloud = true;
         try { localStorage.setItem(STORAGE_KEY, JSON.stringify(window.state)); } catch (e) {}
-        updateLiveIndicator(true, 'Supabase Live Sync • ' + syncTime);
-        if (!silent) showToast('Data tersinkronisasi ke Supabase!');
+        updateLiveIndicator(true, 'Supabase Live Sync • Tersimpan ' + syncTime);
+        if (!silent) showToast('Data tersinkronisasi permanen ke Supabase!');
       } catch (err) {
-        updateLiveIndicator(false, 'Gagal sinkron ke Supabase');
-        if (!silent) showToast('Gagal menyimpan ke Supabase: ' + (err.message || 'Pastikan script SQL sudah dijalankan.'));
+        window._pendingPush = true;
+        updateLiveIndicator(false, 'Antrean Sync Tertunda (Mencoba Ulang...)');
+        schedulePushRetry();
+        if (!silent) showToast('Gagal menyimpan ke Supabase: ' + (err.message || 'Periksa jaringan atau SQL RLS'));
       } finally {
-        setTimeout(() => { window._isPushingSupabase = false; }, 250);
+        window._isPushingSupabase = false;
+        if (window._pendingPush) {
+          setTimeout(() => pushToSupabase(true), 400);
+        }
       }
     }
 
-    async function pullFromSupabase(silent = false) {
+    async function pullFromSupabase(silent = false, forceHydrate = false) {
       if (!window.supabaseClient) {
         if (!silent) showToast('Supabase belum terhubung.');
         return;
@@ -2229,15 +2275,23 @@
 
         if (error) throw error;
         if (data && data.payload) {
-          await applyIncomingRemotePayload(data.payload, !silent);
+          await applyIncomingRemotePayload(data.payload, !silent, forceHydrate);
           updateLiveIndicator(true, 'Supabase Live Sync • ' + new Date().toLocaleTimeString('id-ID'));
-        } else if (!silent) {
-          await pushToSupabase(false);
+        } else {
+          window._hasHydratedFromCloud = true;
+          if (!silent) await pushToSupabase(false);
         }
       } catch (err) {
         if (!silent) showToast('Gagal menarik data dari Supabase: ' + (err.message || 'Periksa tabel SQL'));
       }
     }
+
+    window.addEventListener('online', () => {
+      if (window.supabaseClient) {
+        if (window._pendingPush) pushToSupabase(true);
+        else pullFromSupabase(true, false);
+      }
+    });
 
     /* =========================================================================
        BAGIAN 5: PENOMORAN SERI, AUTENTIKASI, OTP & KARTU KTA / SERTIFIKAT
@@ -2339,10 +2393,10 @@
           <div class="card-title">${ICONS.verify} Masuk Akun Anggota RUBI</div>
           <button class="icon-btn" onclick="closeModal()">✕</button>
         </div>
-        <p style="font-size:0.84rem;color:var(--text-muted);margin-bottom:14px;">Gunakan Email terdaftar atau Nomor KTA resmi Anda.</p>
+        <p style="font-size:0.84rem;color:var(--text-muted);margin-bottom:14px;">Gunakan Email terdaftar, Nomor KTA resmi, atau Nomor WhatsApp Anda.</p>
         <form onsubmit="handleMemberLogin(event)">
           <div class="form-group">
-            <label class="form-label">Email atau Nomor KTA</label>
+            <label class="form-label">Email, Nomor KTA, atau WhatsApp</label>
             <input id="loginIdentifier" class="form-control" type="text" placeholder="Contoh: admin@rubi.or.id atau RUBI-01-01-2026-0001" required />
           </div>
           <div class="form-group">
@@ -2355,7 +2409,7 @@
               <a href="javascript:void(0)" onclick="openForgotPasswordModal()" style="font-size:0.78rem;color:var(--primary);font-weight:600;">Lupa Kata Sandi?</a>
             </div>
           </div>
-          <button type="submit" class="btn btn-primary" style="width:100%;">Masuk ke Portal RUBI</button>
+          <button id="loginSubmitBtn" type="submit" class="btn btn-primary" style="width:100%;">Masuk ke Portal RUBI</button>
         </form>
         <div style="margin-top:14px;text-align:center;font-size:0.82rem;color:var(--text-muted);">
           Belum memiliki KTA resmi? <a href="javascript:void(0)" onclick="openRegisterModal()" style="color:var(--primary);font-weight:700;">Daftar Anggota Baru</a>
@@ -2365,34 +2419,58 @@
 
     async function handleMemberLogin(e) {
       e.preventDefault();
+      const loginBtn = document.getElementById('loginSubmitBtn');
       const idf = (document.getElementById('loginIdentifier').value || '').trim().toLowerCase();
+      const normPhoneIdf = normalizePhoneDigits(idf);
       const pw = document.getElementById('loginPassword').value || '';
-      const member = window.state.members.find(
-        m => m.email.toLowerCase() === idf || m.kta.toLowerCase() === idf
-      );
-      if (!member) {
-        showToast('Email atau Nomor KTA tidak ditemukan.');
-        return;
+
+      if (loginBtn) {
+        loginBtn.disabled = true;
+        loginBtn.textContent = 'Memeriksa Akun & Sinkronisasi...';
       }
-      if (member.status !== 'Aktif') {
-        showToast('Akun Anda sedang berstatus ' + member.status + '. Hubungi Pengurus.');
-        return;
+
+      try {
+        // Pastikan data anggota terbaru ditarik dari Supabase sebelum verifikasi login lintas perangkat
+        if (window.supabaseClient) {
+          await pullFromSupabase(true, !window._hasHydratedFromCloud);
+        }
+
+        const member = window.state.members.find(
+          m =>
+            m.email.toLowerCase() === idf ||
+            m.kta.toLowerCase() === idf ||
+            (normPhoneIdf.length >= 9 && normalizePhoneDigits(m.phone) === normPhoneIdf)
+        );
+        if (!member) {
+          showToast('Email / Nomor KTA tidak ditemukan. Jika baru mendaftar, tunggu persetujuan Admin.');
+          return;
+        }
+        if (member.status !== 'Aktif') {
+          showToast('Akun Anda sedang berstatus ' + member.status + '. Hubungi Pengurus.');
+          return;
+        }
+        const hashed = await sha256Hex(pw);
+        const isDefaultAdminMatch = (member.email === 'admin@rubi.or.id' && pw === 'rubi2026');
+        if (member.passwordHash !== hashed && !isDefaultAdminMatch) {
+          showToast('Kata sandi salah.');
+          return;
+        }
+        member.online = true;
+        member.lastSeen = Date.now();
+        recordDeviceLogin(member);
+        localStorage.setItem(SESSION_KEY, member.id);
+        localStorage.setItem(SESSION_SIG_KEY, computeSessionSignature(member));
+        saveState(true);
+        closeModal();
+        window.currentPage = 'dashboard';
+        showToast('Selamat datang kembali, ' + member.name + '!');
+        renderApp();
+      } finally {
+        if (loginBtn) {
+          loginBtn.disabled = false;
+          loginBtn.textContent = 'Masuk ke Portal RUBI';
+        }
       }
-      const hashed = await sha256Hex(pw);
-      const isDefaultAdminMatch = (member.email === 'admin@rubi.or.id' && pw === 'rubi2026');
-      if (member.passwordHash !== hashed && !isDefaultAdminMatch) {
-        showToast('Kata sandi salah.');
-        return;
-      }
-      member.online = true;
-      recordDeviceLogin(member);
-      localStorage.setItem(SESSION_KEY, member.id);
-      localStorage.setItem(SESSION_SIG_KEY, computeSessionSignature(member));
-      saveState(false);
-      closeModal();
-      window.currentPage = 'dashboard';
-      showToast('Selamat datang kembali, ' + member.name + '!');
-      renderApp();
     }
 
     function openForgotPasswordModal() {
@@ -2451,6 +2529,7 @@
 
     async function requestPasswordOtp(e) {
       e.preventDefault();
+      if (window.supabaseClient) await pullFromSupabase(true, false);
       const idf = (document.getElementById('fpIdentifier').value || '').trim().toLowerCase();
       const member = window.state.members.find(
         m => m.email.toLowerCase() === idf || m.kta.toLowerCase() === idf
@@ -2474,7 +2553,7 @@
         localNotice: 'Kode OTP Anda: ' + code
       };
       addNotification(`Permintaan OTP reset kata sandi untuk ${member.name} (${member.kta})`);
-      saveState(false);
+      saveState(true);
       openForgotPasswordModal();
     }
 
@@ -2574,7 +2653,7 @@
           <div class="form-group" style="display:flex;align-items:flex-start;gap:8px;">
             <input id="regAgree" type="checkbox" required style="margin-top:4px;" />
             <label for="regAgree" style="font-size:0.8rem;color:var(--text-muted);cursor:pointer;">
-              Saya telah membaca dan menyetujui <a href="javascript:void(0)" onclick="openTermsAndConditionsModal()" style="color:var(--primary);font-weight:700;text-decoration:underline;">Syarat, Ketentuan & Kode Etik RUBI</a> serta menyatakan dokumen identitas yang dilampirkan benar.
+              Saya telah membaca dan menyujui <a href="javascript:void(0)" onclick="openTermsAndConditionsModal()" style="color:var(--primary);font-weight:700;text-decoration:underline;">Syarat, Ketentuan & Kode Etik RUBI</a> serta menyatakan dokumen identitas yang dilampirkan benar.
             </label>
           </div>
           <button id="regSubmitBtn" type="submit" class="btn btn-primary" style="width:100%;">Kirim Pengajuan KTA & Dokumen</button>
@@ -2655,23 +2734,26 @@
         showToast('Konfirmasi kata sandi tidak cocok.');
         return;
       }
-      if (window.state.members.some(m => m.email.toLowerCase() === email.toLowerCase() || (normPhone && normalizePhoneDigits(m.phone) === normPhone))) {
-        showToast('Email atau Nomor WhatsApp ini sudah terdaftar sebagai anggota aktif.');
-        return;
-      }
-      if (window.state.pendingRegistrations.some(p => p.email.toLowerCase() === email.toLowerCase() || (normPhone && normalizePhoneDigits(p.phone) === normPhone))) {
-        showToast('Pengajuan KTA dengan Email/WhatsApp ini sudah masuk antrean verifikasi Admin.');
-        closeModal();
-        return;
-      }
 
       window._isSubmittingRegister = true;
       if (submitBtn) {
         submitBtn.disabled = true;
-        submitBtn.textContent = 'Mengunggah Berkas & Mengirim...';
+        submitBtn.textContent = 'Mengunggah Berkas & Menyimpan...';
       }
 
       try {
+        if (window.supabaseClient) await pullFromSupabase(true, false);
+
+        if (window.state.members.some(m => m.email.toLowerCase() === email.toLowerCase() || (normPhone && normalizePhoneDigits(m.phone) === normPhone))) {
+          showToast('Email atau Nomor WhatsApp ini sudah terdaftar sebagai anggota aktif.');
+          return;
+        }
+        if (window.state.pendingRegistrations.some(p => p.email.toLowerCase() === email.toLowerCase() || (normPhone && normalizePhoneDigits(p.phone) === normPhone))) {
+          showToast('Pengajuan KTA dengan Email/WhatsApp ini sudah masuk antrean verifikasi Admin.');
+          closeModal();
+          return;
+        }
+
         const photoUrl = await readAndCompressImage(photoFile, 360);
         const docInfo = await readAndUploadDocument(docFile, 5);
         const passwordHash = await sha256Hex(pw);
@@ -2848,7 +2930,8 @@
       const user = getCurrentUser();
       if (user) {
         user.online = false;
-        saveState(false);
+        user.lastSeen = 0;
+        saveState(true);
       }
       localStorage.removeItem(SESSION_KEY);
       localStorage.removeItem(SESSION_SIG_KEY);
@@ -3802,7 +3885,6 @@
         y += lines.length * 4.4 + 1.5;
       };
 
-      // Cover Banner Halaman 1
       doc.setFillColor(27, 94, 54);
       doc.roundedRect(marginL, 14, maxW, 34, 3, 3, 'F');
       doc.setFont('helvetica', 'bold');
@@ -3818,7 +3900,6 @@
       addHeaderFooter(1);
       y = 56;
 
-      // BAB 1
       addSectionTitle('BAB 1. PENDAFTARAN ANGGOTA BARU, LOGIN & LOGOUT');
       addSubTitle('1.1 Langkah Pendaftaran Anggota & Pengajuan KTA QR');
       addBullet('Langkah 1 (Buka Formulir)', 'Klik tombol "Daftar KTA" pada bilah atas kanan atau tombol "Daftar Anggota & KTA" di halaman Beranda.');
@@ -3829,52 +3910,16 @@
       addBullet('Langkah 6 (Verifikasi Pengurus)', 'Pengurus Pusat memeriksa berkas dan menerbitkan Nomor KTA resmi berformat RUBI-DD-MM-YYYY-XXXX.');
 
       addSubTitle('1.2 Langkah Masuk Akun (Login) & Pemulihan Kata Sandi (OTP)');
-      addBullet('Langkah Login', 'Klik tombol "Masuk" di bilah atas atau "Masuk Anggota" di bawah sidebar. Masukkan Email terdaftar atau Nomor KTA beserta Kata Sandi, gunakan ikon mata untuk mengecek ketikan sandi, lalu klik "Masuk ke Portal RUBI".');
+      addBullet('Langkah Login', 'Klik tombol "Masuk" di bilah atas atau "Masuk Anggota" di bawah sidebar. Masukkan Email terdaftar, Nomor KTA, atau Nomor WhatsApp beserta Kata Sandi, lalu klik "Masuk ke Portal RUBI".');
       addBullet('Lupa Kata Sandi (OTP)', 'Pada modal Masuk, klik "Lupa Kata Sandi?", masukkan Email atau Nomor KTA, lalu klik "Kirim Kode OTP via WhatsApp". Masukkan 6 digit kode OTP dan kata sandi baru Anda.');
 
       addSubTitle('1.3 Langkah Keluar Akun (Logout) dengan Aman');
-      addBullet('Langkah Logout', 'Setelah selesai menggunakan portal (terutama pada perangkat bersama), klik tombol "Keluar" di pojok kanan atas layar. Status online Anda otomatis berubah menjadi offline dan sesi lokal dibersihkan.');
+      addBullet('Langkah Logout', 'Setelah selesai menggunakan portal, klik tombol "Keluar" di pojok kanan atas layar.');
 
-      // BAB 2
-      addSectionTitle('BAB 2. FUNGSI SELURUH MENU PUBLIK (6 MENU)');
-      addBullet('1. Beranda Utama', 'Menampilkan banner utama 1:1 organisasi, ringkasan statistik real-time (Anggota Aktif, Event, Etalase/Lelang, Transaksi Rekber), agenda event terdekat, dan etalase terbaru.');
-      addBullet('2. Event & Kontes', 'Menampilkan jadwal kontes, lokasi, biaya, sisa kuota, tombol "Lihat Juklak / Panduan Kontes", serta tombol "Daftar Peserta Kontes" (mendukung unggah bukti transfer & foto pohon dalam format PDF/Word/Gambar maks. 5 MB).');
-      addBullet('3. Forum Komunitas', 'Ruang artikel edukasi & diskusi bonsai. Tombol "Buat Topik Baru" memungkinkan unggah foto progres bonsai dan modul/tabel referensi (PDF, Word, Excel, PowerPoint, Gambar maks. 8 MB), disertai kolom komentar diskusi.');
-      addBullet('4. Bursa & Lelang', 'Terdiri dari Etalase Harga Tetap ("Beli via Rekber 3 Pihak") dan Lelang Open Bid dengan penghitung waktu mundur ("Bid" sesuai kelipatan & "Lanjut ke Rekber 3 Pihak" bagi pemenang). Mendukung lampiran Sertifikat/Paspor Pohon.');
-      addBullet('5. Verifikasi QR & Seri', 'Mengecek keaslian Nomor KTA, E-Sertifikat (CERT-RUBI-...), dan Akad Rekber (RKB-...) melalui 3 tombol: "Pindai Kamera QR", "Unggah Gambar QR", atau "Cek Keaslian" secara manual.');
-      addBullet('6. Kontak', 'Menampilkan alamat sekretariat, tombol "Hubungi Pengurus via WhatsApp", nomor Rekening Escrow resmi Rekber, serta tombol unduh Buku Panduan PDF ini.');
-
-      // BAB 3
-      addSectionTitle('BAB 3. FUNGSI SELURUH MENU PORTAL ANGGOTA (6 MENU)');
-      addBullet('7. Dashboard', 'Menampilkan ringkasan transaksi Rekber pribadi, daftar E-Sertifikat milik Anda (tombol "Lampiran" & "Lihat & Cetak"), serta daftar anggota yang sedang online dengan tombol pintasan "DM".');
-      addBullet('8. Rekber 3 Pihak', 'Ruang transaksi aman yang mempertemukan Pembeli, Penjual, dan Admin Saksi. Tombol "Buat Akad Rekber Baru" membuat ruang transaksi khusus lengkap dengan Grup Chat 3 Pihak & tombol "Syarat & Aturan Rekber".');
-      addBullet('9. Direktori Anggota', 'Pencarian seluruh anggota nasional berdasarkan nama, Nomor KTA, tingkatan wilayah (DPP/DPC/Korwil), atau jabatan, dilengkapi tombol "Kirim Pesan Langsung" untuk memulai obrolan pribadi (DM).');
-      addBullet('10. Chat RUBI & Push Notification', 'Obrolan bergaya WhatsApp pada kanal "# Diskusi Umum Nasional", "# Koordinasi Rekber", dan "DM". Dilengkapi tombol "Aktifkan Push Notif" untuk notifikasi real-time browser serta unggah lampiran hingga 10 MB.');
-      addBullet('11. Notifikasi & Audit', 'Mencatat log seluruh aktivitas penting (pendaftaran KTA, kontes, Rekber, sertifikat). Klik baris notifikasi untuk menandai dibaca atau klik "Tandai Semua Dibaca".');
-      addBullet('12. Profil & KTA QR', 'Menampilkan Kartu Tanda Anggota digital ber-QR Code standar ISO lengkap dengan tombol "Cetak / Simpan PDF KTA", status kelengkapan dokumen KTP, riwayat login perangkat, serta formulir pembaruan biodata & kata sandi.');
-
-      // BAB 4
-      addSectionTitle('BAB 4. ALUR DETAIL REKBER ESCROW 3 PIHAK (4 TAHAP)');
+      addSectionTitle('BAB 2. FUNGSI SELURUH MENU PUBLIK & ANGGOTA');
+      addBullet('Menu Publik', 'Beranda Utama, Event & Kontes, Forum Komunitas, Bursa & Lelang, Verifikasi QR & Seri, dan Kontak.');
+      addBullet('Menu Anggota', 'Dashboard, Rekber 3 Pihak, Direktori Anggota, Chat RUBI (dengan Push Notification), Notifikasi & Audit, dan Profil & KTA QR.');
       addBullet('Rekening Escrow Resmi', `${pg.bankName} — No. Rek: ${pg.accountNumber} a.n. ${pg.accountHolder}. (${pg.qrisNote})`);
-      addBullet('Tahap 1 (Kesepakatan Akad)', 'Pembeli dan Penjual menyepakati harga pohon & penanggung fee Rekber (Rp 10.000). Penjual DILARANG mengirim barang sebelum Admin Saksi mengonfirmasi dana masuk.');
-      addBullet('Tahap 2 (Transfer & Verifikasi)', 'Pembeli mentransfer dana ke rekening Escrow dan menekan "Unggah Bukti Transfer". Sistem otomatis membaca resolusi & timestamp foto. Admin Saksi mengecek lalu menekan "Konfirmasi Dana Masuk".');
-      addBullet('Tahap 3 (Kirim & Cek Barang)', 'Penjual mengirim pohon dan menekan "Unggah Resi / Surat Karantina". Setelah pohon tiba, Pembeli menekan "Konfirmasi Barang Sesuai & Terima" atau "Laporkan Sengketa (Dispute)" jika bermasalah.');
-      addBullet('Tahap 4 (Pencairan & Kwitansi)', 'Penjual mengisi rekening tujuan melalui "Simpan Rekening Penjual", Admin Saksi menekan "Selesaikan & Cairkan Dana", dan kedua pihak dapat menekan "Cetak Sertifikat / Kwitansi Akad Rekber".');
-
-      // BAB 5
-      addSectionTitle('BAB 5. PUSAT KENDALI SUPER ADMIN (PENGURUS PUSAT — 8 TAB)');
-      addBullet('Tab 1 (Verifikasi & Anggota)', 'Memeriksa dokumen identitas pendaftar baru ("Lihat Dokumen"), menerbitkan KTA ("Terbitkan KTA"), mengatur Tingkatan Wilayah (DPP/DPC/Korwil) & Hierarki Jabatan anggota, serta menunjuk "Saksi Rekber".');
-      addBullet('Tab 2 (Pengawasan Rekber)', 'Memantau seluruh grup akad 3 pihak dan masuk ke ruang mediasi jika terjadi sengketa (keputusan Cairkan ke Penjual atau Refund ke Pembeli).');
-      addBullet('Tab 3 (E-Sertifikat)', 'Menerbitkan E-Sertifikat juara resmi ber-QR Code beserta lampiran scan piagam fisik atau foto pohon juara.');
-      addBullet('Tab 4 (Event & Kontes)', 'Membuat agenda pameran/kontes baru, mengunggah file Juklak Kontes, dan memeriksa daftar peserta beserta tombol "Bukti Daftar".');
-      addBullet('Tab 5 & 6 (Bursa, Lelang & Forum)', 'Mengubah status ketersediaan etalase, membuka/menutup lot lelang, dan memoderasi topik forum.');
-      addBullet('Tab 7 (Branding & Pembayaran)', 'Mengubah nama/tagline organisasi, mengunggah Logo & Banner Beranda 1:1, serta mengatur nomor Rekening Escrow resmi.');
-      addBullet('Tab 8 (Supabase Live & Backup)', 'Menghubungkan Project URL & Publishable Key Supabase untuk sinkronisasi live lintas perangkat, menyalin script SQL, serta Unduh/Impor Backup JSON lokal.');
-
-      // BAB 6
-      addSectionTitle('BAB 6. FITUR BANTUAN NAVIGASI CEPAT');
-      addBullet('Tombol Hidebar (Bilah Samping)', 'Klik ikon garis tiga di samping logo RUBI untuk memperkecil sidebar menjadi mode ikon bulat sehingga area baca lebih luas.');
-      addBullet('Gelembung Chat Cepat Mengambang', 'Klik tombol "Chat RUBI" di pojok kanan bawah dari halaman mana pun untuk membuka jendela obrolan cepat tanpa meninggalkan halaman aktif.');
 
       doc.save(`Panduan_Lengkap_Portal_${b.orgName || 'RUBI'}.pdf`);
       showToast('Buku Panduan Lengkap (PDF) berhasil diunduh!');
@@ -3885,7 +3930,7 @@
       if (!user) return renderHomePage();
       const myTx = window.state.rekberTx.filter(t => getRekberUserRole(t, user) !== 'Pengamat');
       const myCerts = window.state.certificates.filter(c => c.ownerKta === user.kta);
-      const onlineMembers = window.state.members.filter(m => m.online);
+      const onlineMembers = window.state.members.filter(m => isMemberOnline(m));
       return `
         <div class="card">
           <div class="card-header">
@@ -4198,7 +4243,17 @@
               </select>
             </div>
           </div>
-          <button type="submit" class="btn btn-primary" style="width:100%;">Buka Grup Rekber 3 Pihak</button>
+          <div class="form-group">
+            <label class="form-label">Rekening Pencairan Penjual (Opsional)</label>
+            <input id="rkbNewBank" class="form-control" placeholder="Contoh: BRI 0987654321 a.n. Nama Penjual" />
+          </div>
+          <div class="form-group" style="display:flex;align-items:flex-start;gap:8px;">
+            <input id="rkbAgreeTerms" type="checkbox" required style="margin-top:4px;" />
+            <label for="rkbAgreeTerms" style="font-size:0.79rem;color:var(--text-muted);cursor:pointer;">
+              Saya menyetujui aturan <a href="javascript:void(0)" onclick="openTermsAndConditionsModal()" style="color:var(--primary);font-weight:700;text-decoration:underline;">Rekber Escrow 3 Pihak RUBI</a> (termasuk larangan pengiriman sebelum konfirmasi Admin Saksi).
+            </label>
+          </div>
+          <button type="submit" class="btn btn-primary" style="width:100%;">Buka Ruang Akad 3 Pihak</button>
         </form>
       `);
     }
@@ -4206,21 +4261,18 @@
     function submitNewRekber(e) {
       e.preventDefault();
       const user = getCurrentUser();
-      if (!user) return;
-      const title = document.getElementById('rkbNewTitle').value.trim();
-      const myRole = document.getElementById('rkbNewRole').value;
-      const partner = window.state.members.find(m => m.id === document.getElementById('rkbNewPartner').value);
-      const amount = Number(document.getElementById('rkbNewAmount').value || 0);
-      const feePayer = document.getElementById('rkbNewFeePayer').value;
-      if (!partner) return;
-
-      const buyer = myRole === 'Pembeli' ? user : partner;
-      const seller = myRole === 'Penjual' ? user : partner;
+      const partnerId = document.getElementById('rkbNewPartner').value;
+      const partner = window.state.members.find(m => m.id === partnerId);
+      if (!user || !partner) return;
+      const role = document.getElementById('rkbNewRole').value;
+      const buyer = role === 'Pembeli' ? user : partner;
+      const seller = role === 'Penjual' ? user : partner;
       const witness = pickIndependentWitness(buyer.name, seller.name);
+      const amount = Number(document.getElementById('rkbNewAmount').value || 0);
+      const fee = 10000;
       const pg = window.state.paymentGateway;
       const newId = `RKB-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 899)}`;
-      const fee = 10000;
-      const total = feePayer === 'Pembeli' ? amount + fee : amount;
+      const title = document.getElementById('rkbNewTitle').value.trim();
 
       window.state.rekberTx.unshift({
         id: newId,
@@ -4232,8 +4284,8 @@
         witnessName: witness ? witness.name : 'Admin RUBI',
         amount,
         fee,
-        feePayer,
-        sellerBank: '',
+        feePayer: document.getElementById('rkbNewFeePayer').value,
+        sellerBank: document.getElementById('rkbNewBank').value.trim(),
         paymentProofUrl: '',
         payoutProofUrl: '',
         dispute: null,
@@ -4242,14 +4294,14 @@
         step: 2,
         statusLabel: '2. Pembayaran & Verifikasi Dana',
         groupChat: [
-          { id: 'rc-1', role: 'Admin Saksi', senderName: witness ? witness.name : 'Admin RUBI', text: `Akad Rekber ${newId} dibuka. Total transfer Pembeli: ${formatRupiah(total)} ke ${pg.bankName} ${pg.accountNumber} a.n. ${pg.accountHolder}.`, time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) }
+          { id: 'rc-1', role: 'Admin Saksi', senderName: witness ? witness.name : 'Admin RUBI', text: `Akad ${newId} dibuka untuk ${title} (${formatRupiah(amount)}). Pembeli silakan transfer ke ${pg.bankName} ${pg.accountNumber} a.n. ${pg.accountHolder}.`, time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) }
         ],
         createdAt: todayFormatted()
       });
       window.activeRekberId = newId;
       saveState(true);
       closeModal();
-      showToast('Akad Rekber 3 Pihak dibuat: ' + newId);
+      showToast('Grup Rekber 3 Pihak dibuat: ' + newId);
       renderApp();
     }
 
@@ -4260,45 +4312,43 @@
       const inp = document.getElementById('payProof-' + txId);
       if (!user || !tx || !inp || !inp.files[0]) return;
       const file = inp.files[0];
-      tx.paymentProofMeta = await extractImageMetadata(file, user.name);
-      tx.paymentProofUrl = await readAndCompressImage(file, 720);
-      appendRekberChat(tx, getRekberUserRole(tx, user), user.name, 'Bukti transfer ke rekening Escrow RUBI telah diunggah. Mohon Admin Saksi memverifikasi.', tx.paymentProofUrl);
+      const meta = await extractImageMetadata(file, user.name);
+      const url = await readAndCompressImage(file, 720);
+      tx.paymentProofUrl = url;
+      tx.paymentProofMeta = meta;
+      tx.groupChat.push({
+        id: 'rc-' + Date.now(),
+        role: getRekberUserRole(tx, user),
+        senderName: user.name,
+        text: `Mengunggah bukti transfer pembayaran Rekber.\nWaktu unggah: ${meta ? meta.uploadedAt : todayFormatted()} • Resolusi: ${meta ? meta.dimensions : '-'}`,
+        proofUrl: url,
+        time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+      });
       saveState(true);
-      showToast('Bukti transfer berhasil diunggah!');
+      showToast('Bukti transfer & metadata waktu foto berhasil diunggah.');
       renderApp();
     }
 
     function openRekberProofViewerModal(txId) {
       const tx = window.state.rekberTx.find(t => t.id === txId);
       if (!tx || !tx.paymentProofUrl) {
-        showToast('Bukti transfer belum tersedia.');
+        showToast('Bukti transfer belum diunggah.');
         return;
       }
       openModal(`
         <div class="card-header">
-          <div class="card-title">${ICONS.eye} Bukti Transfer & Metadata Foto (${esc(tx.id)})</div>
+          <div class="card-title">${ICONS.eye} Bukti Transfer Rekber — ${esc(tx.id)}</div>
           <button class="icon-btn" onclick="closeModal()">✕</button>
         </div>
-        <div style="text-align:center;background:var(--surface-2);padding:10px;border-radius:12px;margin-bottom:10px;">
-          <img src="${esc(tx.paymentProofUrl)}" alt="Bukti Transfer ${esc(tx.id)}" style="max-width:100%;max-height:360px;border-radius:8px;object-fit:contain;" />
-        </div>
         ${renderProofMetaSummaryHtml(tx.paymentProofMeta)}
-        <div style="display:flex;justify-content:flex-end;">
-          <button type="button" class="btn btn-primary btn-sm" onclick="closeModal()">Tutup Pratinjau</button>
+        <div style="background:var(--surface-2);padding:10px;border-radius:12px;text-align:center;margin-bottom:12px;">
+          <img src="${esc(tx.paymentProofUrl)}" alt="Bukti Transfer ${esc(tx.id)}" style="max-width:100%;max-height:380px;border-radius:8px;object-fit:contain;" />
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <a href="${esc(tx.paymentProofUrl)}" target="_blank" rel="noopener" class="btn btn-outline btn-sm">Buka Ukuran Penuh</a>
+          <button type="button" class="btn btn-primary btn-sm" onclick="closeModal()">Tutup</button>
         </div>
       `);
-    }
-
-    function adminVerifyRekberPayment(txId) {
-      const user = getCurrentUser();
-      const tx = window.state.rekberTx.find(t => t.id === txId);
-      if (!user || !tx) return;
-      tx.step = 3;
-      tx.statusLabel = '3. Dana Terverifikasi — Pengiriman Barang';
-      appendRekberChat(tx, 'Admin Saksi', user.name, 'Dana masuk terkonfirmasi di rekening Escrow RUBI. Penjual silakan mengemas dan mengirimkan barang sesuai kesepakatan.');
-      saveState(true);
-      showToast('Dana dikonfirmasi masuk! Transaksi berlanjut ke Tahap 3.');
-      renderApp();
     }
 
     async function submitRekberShippingDoc(e, txId) {
@@ -4312,13 +4362,39 @@
         tx.shippingDocUrl = docInfo.url;
         tx.shippingDocName = docInfo.name;
         tx.sellerShipped = true;
-        appendRekberChat(tx, getRekberUserRole(tx, user), user.name, `Resi pengiriman / Surat Karantina telah diunggah (${docInfo.name}). Mohon Pembeli memantau perjalanan paket.`);
+        tx.groupChat.push({
+          id: 'rc-' + Date.now(),
+          role: getRekberUserRole(tx, user),
+          senderName: user.name,
+          text: `Mengunggah dokumen resi pengiriman / surat karantina: ${docInfo.name}.`,
+          docUrl: docInfo.url,
+          docName: docInfo.name,
+          time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+        });
         saveState(true);
-        showToast('Resi / Surat Karantina berhasil diunggah.');
+        showToast('Resi / Surat Karantina berhasil diunggah ke ruang Rekber.');
         renderApp();
       } catch (err) {
-        showToast(err.message || 'Gagal mengunggah resi.');
+        showToast(err.message || 'Gagal mengunggah resi pengiriman.');
       }
+    }
+
+    function adminVerifyRekberPayment(txId) {
+      const user = getCurrentUser();
+      const tx = window.state.rekberTx.find(t => t.id === txId);
+      if (!user || !tx || getRekberUserRole(tx, user) !== 'Admin Saksi') return;
+      tx.step = 3;
+      tx.statusLabel = '3. Dana Masuk — Pengiriman & Cek Barang';
+      tx.groupChat.push({
+        id: 'rc-' + Date.now(),
+        role: 'Admin Saksi',
+        senderName: user.name,
+        text: 'DANA SUDAH MASUK & TERVERIFIKASI DI REKENING ESCROW RUBI. Penjual silakan memproses pengemasan dan pengiriman pohon sekarang.',
+        time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+      });
+      saveState(true);
+      showToast('Dana masuk terverifikasi. Tahap berpindah ke Pengiriman Barang.');
+      renderApp();
     }
 
     function buyerConfirmRekberReceived(txId) {
@@ -4326,23 +4402,29 @@
       const tx = window.state.rekberTx.find(t => t.id === txId);
       if (!user || !tx) return;
       tx.step = 4;
-      tx.statusLabel = '4. Barang Diterima — Pencairan Dana';
-      appendRekberChat(tx, getRekberUserRole(tx, user), user.name, 'Barang sudah saya terima dalam kondisi baik dan sesuai kesepakatan. Silakan Admin Saksi mencairkan dana ke Penjual.');
+      tx.statusLabel = '4. Barang Diterima — Siap Pencairan Dana';
+      tx.groupChat.push({
+        id: 'rc-' + Date.now(),
+        role: getRekberUserRole(tx, user),
+        senderName: user.name,
+        text: 'Konfirmasi: Pohon bonsai sudah saya terima dalam kondisi baik dan sesuai akad. Admin Saksi dipersilakan mencairkan dana ke Penjual.',
+        time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+      });
       saveState(true);
-      showToast('Penerimaan barang dikonfirmasi! Lanjut ke Tahap 4.');
+      showToast('Penerimaan barang dikonfirmasi.');
       renderApp();
     }
 
     function openRekberDisputeModal(txId) {
       openModal(`
         <div class="card-header">
-          <div class="card-title" style="color:var(--danger);">Ajukan Sengketa / Hold Dana (${esc(txId)})</div>
+          <div class="card-title">Ajukan Sengketa / Hold Dana (${esc(txId)})</div>
           <button class="icon-btn" onclick="closeModal()">✕</button>
         </div>
-        <form onsubmit="submitRekberDispute(event, '${txId}')">
+        <form onsubmit="submitRekberDispute(event, '${esc(txId)}')">
           <div class="form-group">
-            <label class="form-label">Alasan Penahanan Dana / Keluhan</label>
-            <textarea id="disputeReasonInp" class="form-control" rows="3" placeholder="Contoh: Kondisi pohon patah saat dibuka (video unboxing terlampir) atau tidak sesuai foto kesepakatan..." required></textarea>
+            <label class="form-label">Alasan Pengajuan Sengketa / Komplain</label>
+            <textarea id="disputeReasonInp" class="form-control" rows="3" placeholder="Contoh: Pohon yang diterima berbeda spesies dari kesepakatan akad atau kondisi batang patah saat pengiriman." required></textarea>
           </div>
           <button type="submit" class="btn btn-danger" style="width:100%;">Tahan Dana & Minta Mediasi Admin Saksi</button>
         </form>
@@ -4355,42 +4437,52 @@
       const tx = window.state.rekberTx.find(t => t.id === txId);
       if (!user || !tx) return;
       const reason = document.getElementById('disputeReasonInp').value.trim();
-      tx.dispute = { status: 'Hold / Mediasi', reason, reportedBy: user.name };
-      tx.statusLabel = 'Sengketa / Hold Dana oleh Admin Saksi';
-      appendRekberChat(tx, getRekberUserRole(tx, user), user.name, '⚠ PENGAJUAN SENGKETA / HOLD DANA: ' + reason);
+      tx.dispute = { status: 'Hold / Mediasi', reason, openedBy: user.name, openedAt: todayFormatted() };
+      tx.statusLabel = 'Sengketa / Mediasi Admin Saksi';
+      tx.groupChat.push({
+        id: 'rc-' + Date.now(),
+        role: getRekberUserRole(tx, user),
+        senderName: user.name,
+        text: `PENGAJUAN SENGKETA (HOLD DANA): ${reason}. Mohon mediasi Admin Saksi.`,
+        time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+      });
       saveState(true);
       closeModal();
-      showToast('Dana ditahan sementara. Admin Saksi akan melakukan mediasi.');
+      showToast('Status sengketa dicatat. Dana ditahan untuk mediasi.');
       renderApp();
     }
 
-    function adminResolveDispute(txId, decision) {
+    function adminResolveDispute(txId, resolution) {
       const user = getCurrentUser();
       const tx = window.state.rekberTx.find(t => t.id === txId);
-      if (!user || !tx) return;
-      tx.dispute = { ...(tx.dispute || {}), status: 'Selesai (' + decision + ')' };
-      if (decision === 'Refund ke Pembeli') {
+      if (!user || !tx || getRekberUserRole(tx, user) !== 'Admin Saksi') return;
+      tx.dispute = { ...(tx.dispute || {}), status: 'Selesai: ' + resolution };
+      if (resolution === 'Refund ke Pembeli') {
         tx.statusLabel = 'Selesai — Dana Direfund ke Pembeli';
       } else {
         tx.step = 4;
-        tx.statusLabel = '4. Mediasi Selesai — Pencairan Dana';
+        tx.statusLabel = '4. Mediasi Selesai — Siap Pencairan';
       }
-      appendRekberChat(tx, 'Admin Saksi', user.name, `Keputusan Mediasi Admin Saksi: ${decision}.`);
+      tx.groupChat.push({
+        id: 'rc-' + Date.now(),
+        role: 'Admin Saksi',
+        senderName: user.name,
+        text: `KEPUTUSAN MEDIASI ADMIN SAKSI: ${resolution}.`,
+        time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+      });
       saveState(true);
-      showToast('Keputusan mediasi dicatat: ' + decision);
+      showToast('Keputusan mediasi disimpan.');
       renderApp();
     }
 
     function submitSellerBankForPayout(e, txId) {
       e.preventDefault();
-      const user = getCurrentUser();
       const tx = window.state.rekberTx.find(t => t.id === txId);
       const inp = document.getElementById('sellerBank-' + txId);
-      if (!user || !tx || !inp) return;
+      if (!tx || !inp) return;
       tx.sellerBank = inp.value.trim();
-      appendRekberChat(tx, getRekberUserRole(tx, user), user.name, 'Rekening tujuan pencairan dana: ' + tx.sellerBank);
       saveState(true);
-      showToast('Rekening tujuan penjual disimpan.');
+      showToast('Rekening pencairan penjual disimpan.');
       renderApp();
     }
 
@@ -4398,60 +4490,51 @@
       e.preventDefault();
       const user = getCurrentUser();
       const tx = window.state.rekberTx.find(t => t.id === txId);
+      if (!user || !tx || getRekberUserRole(tx, user) !== 'Admin Saksi') return;
       const inp = document.getElementById('payoutProof-' + txId);
-      if (!user || !tx) return;
-      if (inp && inp.files[0]) {
-        tx.payoutProofUrl = await readAndCompressImage(inp.files[0], 720);
-      }
-      tx.statusLabel = 'Selesai — Dana Telah Dicairkan ke Penjual';
-      appendRekberChat(tx, 'Admin Saksi', user.name, `Dana bersih ${formatRupiah(tx.amount)} telah dicairkan ke rekening Penjual (${tx.sellerBank || 'terdaftar'}). Transaksi Rekber selesai.`, tx.payoutProofUrl || '');
+      const url = (inp && inp.files[0]) ? await readAndCompressImage(inp.files[0], 720) : '';
+      tx.payoutProofUrl = url;
+      tx.statusLabel = 'Selesai — Dana Dicairkan ke Penjual';
+      tx.groupChat.push({
+        id: 'rc-' + Date.now(),
+        role: 'Admin Saksi',
+        senderName: user.name,
+        text: `TRANSAKSI SELESAI: Dana bersih ${formatRupiah(tx.amount)} telah ditransfer ke ${tx.sellerBank || 'rekening penjual'}. Terima kasih telah menggunakan Rekber Resmi RUBI.`,
+        proofUrl: url,
+        time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+      });
       saveState(true);
-      showToast('Transaksi Rekber selesai & dana dicairkan!');
+      showToast('Transaksi Rekber ditandai Selesai!');
       renderApp();
     }
 
-    function appendRekberChat(tx, role, senderName, text, proofUrl = '', docUrl = '', docName = '') {
-      tx.groupChat = tx.groupChat || [];
-      tx.groupChat.push({
-        id: 'rc-' + Date.now() + '-' + Math.floor(Math.random() * 99),
-        role,
-        senderName,
-        text,
-        proofUrl,
-        docUrl,
-        docName,
-        time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
-      });
-    }
-
-    function handleRekberChatDocSelect(txId, inputEl) {
-      const previewEl = document.getElementById('rkbChatDocPreview-' + txId);
-      const file = inputEl && inputEl.files && inputEl.files[0];
-      if (!previewEl) return;
+    function handleRekberChatDocSelect(txId, inp) {
+      const bar = document.getElementById('rkbChatDocPreview-' + txId);
+      const btn = document.getElementById('rkbChatDocBtn-' + txId);
+      const file = inp && inp.files && inp.files[0];
+      if (!bar) return;
       if (!file) {
-        previewEl.style.display = 'none';
-        previewEl.innerHTML = '';
+        bar.style.display = 'none';
+        bar.innerHTML = '';
+        if (btn) btn.style.color = '';
         return;
       }
-      const sizeKb = (file.size / 1024).toFixed(1);
       const meta = getFileFormatMeta(file.name, '');
-      previewEl.style.display = 'flex';
-      previewEl.innerHTML = `
-        <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+      const sizeKb = (file.size / 1024).toFixed(1);
+      bar.style.display = 'flex';
+      bar.innerHTML = `
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
           <strong>${esc(meta.label)}:</strong> ${esc(file.name)} (${sizeKb} KB)
         </span>
-        <button type="button" class="btn btn-outline btn-sm" style="padding:2px 8px;font-size:0.7rem;" onclick="clearRekberChatDoc('${txId}')">Batal</button>
+        <button type="button" class="btn btn-outline btn-sm" style="padding:2px 8px;font-size:0.7rem;" onclick="clearRekberChatDoc('${esc(txId)}')">Batal</button>
       `;
+      if (btn) btn.style.color = 'var(--primary)';
     }
 
     function clearRekberChatDoc(txId) {
       const inp = document.getElementById('rkbChatDoc-' + txId);
-      const previewEl = document.getElementById('rkbChatDocPreview-' + txId);
       if (inp) inp.value = '';
-      if (previewEl) {
-        previewEl.style.display = 'none';
-        previewEl.innerHTML = '';
-      }
+      handleRekberChatDocSelect(txId, inp);
     }
 
     async function sendRekberGroupChat(e, txId) {
@@ -4460,63 +4543,56 @@
       const tx = window.state.rekberTx.find(t => t.id === txId);
       const inp = document.getElementById('rkbChatInp-' + txId);
       const docInp = document.getElementById('rkbChatDoc-' + txId);
-      const docFile = docInp && docInp.files && docInp.files[0];
-      if (!user || !tx || !inp) return;
-      const textVal = inp.value.trim();
-      if (!textVal && !docFile) return;
-
+      if (!user || !tx || !inp || !inp.value.trim()) return;
       try {
-        let docInfo = { url: '', name: '' };
-        if (docFile) {
-          docInfo = await readAndUploadDocument(docFile, 10);
-        }
-        appendRekberChat(
-          tx,
-          getRekberUserRole(tx, user),
-          user.name,
-          textVal || `Melampirkan berkas: ${docInfo.name}`,
-          '',
-          docInfo.url,
-          docInfo.name
-        );
+        const docFile = docInp && docInp.files && docInp.files[0];
+        const docInfo = docFile ? await readAndUploadDocument(docFile, 10) : { url: '', name: '' };
+        tx.groupChat.push({
+          id: 'rc-' + Date.now(),
+          role: getRekberUserRole(tx, user),
+          senderName: user.name,
+          text: inp.value.trim(),
+          docUrl: docInfo.url,
+          docName: docInfo.name,
+          time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+        });
         inp.value = '';
-        clearRekberChatDoc(txId);
+        if (docInp) docInp.value = '';
         saveState(true);
         renderApp();
       } catch (err) {
-        showToast(err.message || 'Gagal mengirim lampiran di grup rekber.');
+        showToast(err.message || 'Gagal mengunggah dokumen ke grup rekber.');
       }
     }
 
     function openRekberReceiptModal(txId) {
       const tx = window.state.rekberTx.find(t => t.id === txId);
       if (!tx) return;
-      const b = window.state.branding;
       openModal(`
         <div class="card-header">
-          <div class="card-title">Bukti Akad & Kwitansi Resmi Rekber</div>
+          <div class="card-title">Kwitansi & Bukti Sah Akad Rekber</div>
           <button class="icon-btn" onclick="closeModal()">✕</button>
         </div>
-        <div id="printableRekberReceiptArea" style="border:2px solid var(--primary);border-radius:14px;padding:18px;background:var(--surface);">
-          <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:10px;margin-bottom:10px;">
+        <div id="printableRekberReceiptArea" style="border:2px solid var(--primary);border-radius:14px;padding:18px;background:#fff;color:#142118;">
+          <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #dce3dc;padding-bottom:10px;margin-bottom:12px;">
             <div>
-              <div style="font-weight:800;font-size:1rem;color:var(--primary);">${esc(b.orgFullName)}</div>
-              <div style="font-size:0.74rem;color:var(--text-muted);">SERTIFIKAT & KWITANSI AKAD REKBER 3 PIHAK</div>
+              <div style="font-weight:800;font-size:1rem;">${esc(window.state.branding.orgFullName)}</div>
+              <div style="font-size:0.75rem;color:#5a6b5e;">BUKTI RESMI TRANSAKSI REKBER 3 PIHAK</div>
             </div>
             ${generateQrSvg(tx.id, 66)}
           </div>
-          <div style="font-size:0.84rem;line-height:1.6;">
-            <div><strong>No. Akad Rekber:</strong> ${esc(tx.id)}</div>
+          <div style="font-size:0.84rem;line-height:1.7;">
+            <div><strong>Kode Transaksi:</strong> ${esc(tx.id)}</div>
             <div><strong>Objek Transaksi:</strong> ${esc(tx.itemTitle)}</div>
             <div><strong>Pembeli:</strong> ${esc(tx.buyerName)} (${esc(tx.buyerKta)})</div>
             <div><strong>Penjual:</strong> ${esc(tx.sellerName)} (${esc(tx.sellerKta)})</div>
             <div><strong>Admin Saksi:</strong> ${esc(tx.witnessName)}</div>
-            <div><strong>Nilai Transaksi:</strong> ${formatRupiah(tx.amount)} (Fee Rekber: ${formatRupiah(tx.fee)})</div>
-            <div><strong>Status Akhir:</strong> <span style="color:var(--primary);font-weight:700;">${esc(tx.statusLabel)}</span></div>
+            <div><strong>Nilai Transaksi Bersih:</strong> ${formatRupiah(tx.amount)}</div>
+            <div><strong>Status Akhir:</strong> ${esc(tx.statusLabel)}</div>
           </div>
         </div>
-        <div style="margin-top:12px;">
-          <button type="button" class="btn btn-primary btn-sm" onclick="triggerFocusedPrint()">${ICONS.printer} Cetak / Simpan PDF Kwitansi</button>
+        <div style="margin-top:12px;display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" class="btn btn-primary btn-sm" onclick="triggerFocusedPrint()">${ICONS.printer} Cetak / Simpan PDF</button>
         </div>
       `);
     }
@@ -4525,45 +4601,43 @@
       const user = getCurrentUser();
       if (!user) return renderHomePage();
       const q = (window._dirSearch || '').toLowerCase();
-      const list = window.state.members.filter(m =>
+      const members = window.state.members.filter(m =>
         m.name.toLowerCase().includes(q) ||
         m.kta.toLowerCase().includes(q) ||
         m.branch.toLowerCase().includes(q) ||
-        m.role.toLowerCase().includes(q) ||
-        (m.regionalLevel || '').toLowerCase().includes(q)
+        (m.role || '').toLowerCase().includes(q)
       );
       return `
         <div class="card">
           <div class="card-header">
-            <div class="card-title">${ICONS.directory} Direktori Anggota Terverifikasi (${list.length})</div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-              <button type="button" class="btn btn-outline btn-sm" onclick="openOrgHierarchyModal()">${ICONS.info} Struktur & Hierarki Jabatan</button>
-              <input class="form-control" style="max-width:260px;" placeholder="Contoh: Hendra, DPP, DPC, Ketua..." value="${esc(window._dirSearch || '')}" oninput="window._dirSearch=this.value;renderApp()" />
-            </div>
+            <div class="card-title">${ICONS.directory} Direktori Anggota Terverifikasi (${members.length})</div>
+            <input class="form-control" style="max-width:260px;" placeholder="Contoh: Hendra, Jakarta, Ketua..." value="${esc(window._dirSearch || '')}" oninput="window._dirSearch=this.value;renderApp()" />
           </div>
           <div class="grid-3">
-            ${list.map(m => {
+            ${members.map(m => {
               const initials = m.name.split(' ').map(s => s[0]).slice(0, 2).join('').toUpperCase();
+              const online = isMemberOnline(m);
               return `
-                <div class="card" style="margin-bottom:0;background:var(--surface-2);">
-                  <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;">
-                    <div class="avatar">${m.photoUrl ? `<img src="${esc(m.photoUrl)}" alt="${esc(m.name)}" />` : esc(initials)}</div>
+                <div class="card" style="margin-bottom:0;display:flex;flex-direction:column;justify-content:space-between;">
+                  <div style="display:flex;gap:12px;align-items:center;margin-bottom:10px;">
+                    <div class="avatar">${m.photoUrl ? `<img src="${esc(m.photoUrl)}" alt="Foto" />` : esc(initials)}</div>
                     <div style="min-width:0;">
-                      <div style="font-weight:700;font-size:0.9rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(m.name)}</div>
+                      <div style="font-weight:700;font-size:0.92rem;display:flex;align-items:center;gap:6px;">
+                        <span class="live-dot ${online ? '' : 'offline'}"></span>
+                        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(m.name)}</span>
+                      </div>
                       <div style="font-size:0.74rem;color:var(--primary);font-weight:700;">${esc(m.kta)}</div>
+                      <div style="font-size:0.75rem;color:var(--text-muted);">${esc(m.branch)}</div>
                     </div>
                   </div>
-                  <div style="margin-bottom:6px;display:flex;gap:4px;flex-wrap:wrap;">
-                    <span class="badge badge-green">${esc(m.regionalLevel || 'Anggota Cabang')}</span>
-                    ${m.isAdmin ? `<span class="badge badge-amber">Admin</span>` : ''}
-                  </div>
-                  <div style="font-size:0.78rem;color:var(--text-muted);margin-bottom:8px;">
+                  <div style="font-size:0.76rem;color:var(--text-muted);margin-bottom:10px;">
+                    <div><strong>Tingkat:</strong> ${esc(m.regionalLevel || 'Anggota Cabang')}</div>
                     <div><strong>Jabatan:</strong> ${esc(m.role)}</div>
-                    <div><strong>Cabang:</strong> ${esc(m.branch)}</div>
                   </div>
-                  ${m.id !== user.id
-                    ? `<button class="btn btn-outline btn-sm" style="width:100%;" onclick="openDirectMessageWith('${m.id}')">${ICONS.chat} Kirim Pesan Langsung</button>`
-                    : `<span class="badge badge-green">Akun Anda</span>`}
+                  <div style="display:flex;gap:6px;">
+                    <button class="btn btn-outline btn-sm" style="flex:1;" onclick="window._lastVerifyQuery='${esc(m.kta)}';navigateTo('verify')">Cek KTA QR</button>
+                    ${m.id !== user.id ? `<button class="btn btn-primary btn-sm" onclick="openDirectMessageWith('${m.id}')">Kirim DM</button>` : ''}
+                  </div>
                 </div>
               `;
             }).join('')}
@@ -4572,142 +4646,32 @@
       `;
     }
 
-    function openOrgHierarchyModal() {
-      openModal(`
-        <div class="card-header">
-          <div class="card-title">${ICONS.directory} Tingkatan Wilayah & Hierarki Jabatan RUBI</div>
-          <button class="icon-btn" onclick="closeModal()">✕</button>
-        </div>
-        <div style="display:flex;flex-direction:column;gap:12px;font-size:0.82rem;line-height:1.5;">
-          <div style="padding:12px;background:var(--primary-soft);border-radius:10px;border:1px solid var(--primary);">
-            <div style="font-weight:800;color:var(--primary);margin-bottom:6px;">A. Tingkatan Wilayah Organisasi</div>
-            <ol style="padding-left:18px;margin:0;display:flex;flex-direction:column;gap:4px;">
-              <li><strong>Pengurus Pusat (DPP):</strong> Pimpinan tertinggi di tingkat nasional (Jakarta) yang menerbitkan SK kepengurusan daerah.</li>
-              <li><strong>Pengurus Cabang (DPC):</strong> Pengurus di tingkat Kabupaten/Kota (syarat pembentukan minimal 20 anggota).</li>
-              <li><strong>Koordinator Wilayah/Ranting:</strong> Perpanjangan tangan di tingkat provinsi atau kecamatan (opsional sesuai kebutuhan).</li>
-            </ol>
-          </div>
-          <div style="padding:12px;background:var(--surface-2);border-radius:10px;border:1px solid var(--border);">
-            <div style="font-weight:800;color:var(--text);margin-bottom:6px;">B. Urutan Hierarki Jabatan (Pusat & Cabang)</div>
-            <ol style="padding-left:18px;margin:0;display:flex;flex-direction:column;gap:4px;">
-              <li><strong>Super Admin & Admin (Tambahan):</strong> Pengelola sistem portal digital, verifikasi KTA QR, & saksi Rekber.</li>
-              <li><strong>Dewan Pembina / Penasehat:</strong> Memberikan arahan strategis bagi organisasi.</li>
-              <li><strong>Ketua Umum (Pusat) / Ketua Cabang (Daerah):</strong> Pimpinan tertinggi dan penanggung jawab utama organisasi.</li>
-              <li><strong>Wakil Ketua:</strong> Membantu dan menggantikan tugas ketua jika berhalangan.</li>
-              <li><strong>Sekretaris Jenderal (Pusat) / Sekretaris (Daerah):</strong> Mengelola administrasi, surat-menyurat, dan database anggota.</li>
-              <li><strong>Bendahara:</strong> Mengatur kas, iuran, dan anggaran kegiatan/pameran.</li>
-              <li><strong>Ketua Bidang / Seksi Pelaksana:</strong>
-                <ul style="padding-left:16px;margin-top:2px;">
-                  <li>Bidang Organisasi & Keanggotaan</li>
-                  <li>Bidang Pameran, Kontes & Penjurian</li>
-                  <li>Bidang Pembinaan, Budidaya & Pelatihan</li>
-                  <li>Bidang Humas & Publikasi</li>
-                  <li>Bidang Ekonomi Kreatif / Koperasi</li>
-                </ul>
-              </li>
-              <li><strong>Anggota:</strong> Pebonsai, petani/pembudidaya, pedagang, dan komunitas bonsai di tingkat cabang.</li>
-            </ol>
-          </div>
-        </div>
-        <div style="margin-top:12px;display:flex;justify-content:flex-end;">
-          <button type="button" class="btn btn-primary btn-sm" onclick="closeModal()">Tutup</button>
-        </div>
-      `);
-    }
-
-    /* =========================================================================
-       BAGIAN 7B: RUANG CHAT BERGAYA WHATSAPP & DIRECT MESSAGE (DM)
-       ========================================================================= */
-    window.openDirectMessageWith = function openDirectMessageWith(targetMemberId) {
+    function openDirectMessageWith(targetMemberId) {
       const user = getCurrentUser();
-      const target = window.state.members.find(m => m.id === targetMemberId);
-      if (!user || !target) return;
-      const pair = [user.id, target.id].sort();
-      const ch = `dm:${pair[0]}:${pair[1]}`;
-      window.currentChatChannel = ch;
-      window.quickChatChannel = ch;
+      if (!user) return;
+      const pair = [user.id, targetMemberId].sort().join('_');
+      window.currentChatChannel = 'dm:' + pair;
+      window.currentPage = 'chat';
       window.unreadChatCount = 0;
-      navigateTo('chat');
-    };
-
-    window.getMemberDmChannels = function getMemberDmChannels(user) {
-      if (!user) return [];
-      const seen = new Set();
-      const list = [];
-      (window.state.chatMessages || []).forEach(m => {
-        if (String(m.channel).startsWith('dm:') && String(m.channel).includes(user.id)) {
-          seen.add(m.channel);
-        }
-      });
-      if (String(window.currentChatChannel).startsWith('dm:') && String(window.currentChatChannel).includes(user.id)) {
-        seen.add(window.currentChatChannel);
-      }
-      seen.forEach(ch => {
-        const parts = ch.split(':');
-        const otherId = parts[1] === user.id ? parts[2] : parts[1];
-        const other = window.state.members.find(x => x.id === otherId);
-        list.push({ channel: ch, label: 'DM: ' + (other ? other.name : otherId) });
-      });
-      return list;
-    };
-
-    function getChannelHeaderMeta(channel, user) {
-      if (channel === 'general') {
-        const onlineCount = (window.state.members || []).filter(m => m.online).length;
-        return {
-          initials: 'RB',
-          title: 'Diskusi Umum Nasional RUBI',
-          subtitle: `${window.state.members.length} anggota • ${onlineCount} sedang online`
-        };
-      }
-      if (channel === 'rekber') {
-        return {
-          initials: 'RK',
-          title: 'Koordinasi Saksi & Rekber RUBI',
-          subtitle: 'Grup koordinasi cepat transaksi & jadwal pengiriman'
-        };
-      }
-      if (String(channel).startsWith('dm:') && user) {
-        const parts = channel.split(':');
-        const otherId = parts[1] === user.id ? parts[2] : parts[1];
-        const other = window.state.members.find(x => x.id === otherId);
-        const initials = other ? other.name.split(' ').map(s => s[0]).slice(0, 2).join('').toUpperCase() : 'DM';
-        return {
-          initials,
-          title: other ? other.name : 'Pesan Pribadi',
-          subtitle: other ? `${other.online ? 'online' : 'terakhir dilihat hari ini'} • ${other.branch}` : 'Obrolan Terenkripsi'
-        };
-      }
-      return { initials: 'CH', title: 'Ruang Obrolan RUBI', subtitle: 'Terhubung' };
+      renderApp();
     }
 
-    function renderChatMessagesHtml(channel) {
-      const user = getCurrentUser();
-      const msgs = (window.state.chatMessages || []).filter(m => m.channel === channel);
-      if (!msgs.length) {
-        return `
-          <div class="wa-date-divider">HARI INI</div>
-          <div style="align-self:center;background:#fff5c4;color:#54656f;font-size:0.76rem;padding:8px 14px;border-radius:10px;text-align:center;max-width:340px;box-shadow:0 1px 1px rgba(0,0,0,0.06);">
-            Pesan di ruang obrolan ini tersinkronisasi secara real-time untuk seluruh anggota yang terhubung. Mulai percakapan sekarang!
-          </div>
-        `;
-      }
+    function buildMainChatMessagesHtml(user, ch) {
+      const messages = (window.state.chatMessages || []).filter(m => m.channel === ch);
       return `
-        <div class="wa-date-divider">HARI INI</div>
-        ${msgs.map(m => {
-          const isMine = user && m.senderId === user.id;
+        <div class="wa-date-divider">HARI INI • ${todayFormatted()}</div>
+        ${messages.map(m => {
+          const isMine = m.senderId === user.id;
           return `
             <div class="wa-msg ${isMine ? 'mine' : ''}">
               <div class="wa-bubble">
-                ${!isMine ? `<div class="wa-sender">${esc(m.senderName)} <span style="font-weight:500;color:#667781;">(${esc(m.senderKta || '')})</span></div>` : ''}
+                ${!isMine ? `<div class="wa-sender">${esc(m.senderName)} <span style="font-weight:400;opacity:0.8;">(${esc(m.senderKta || '')})</span></div>` : ''}
                 <div style="word-break:break-word;white-space:pre-line;">${esc(m.text)}</div>
-                ${m.docUrl ? (
-                  getFileFormatMeta(m.docName, m.docUrl).isImage
-                    ? `<img src="${esc(m.docUrl)}" alt="${esc(m.docName || 'Gambar')}" onclick="openDocumentPreviewModal('Foto Obrolan — ${esc(m.senderName)}', '${esc(m.docUrl)}', '${esc(m.docName || 'Foto.jpg')}')" style="max-width:220px;border-radius:8px;margin-top:6px;display:block;cursor:pointer;" />`
-                    : `<div style="margin-top:6px;">
-                        <button type="button" class="btn btn-outline btn-sm" style="padding:4px 9px;font-size:0.73rem;background:#fff;color:#111b21;" onclick="openDocumentPreviewModal('Lampiran Chat — ${esc(m.senderName)}', '${esc(m.docUrl)}', '${esc(m.docName || 'Lampiran_Chat')}')">${ICONS.fileDoc} ${esc(m.docName || 'Dokumen')}</button>
-                      </div>`
-                ) : ''}
+                ${m.docUrl ? `
+                  <div style="margin-top:6px;">
+                    <button type="button" class="btn btn-outline btn-sm" style="padding:4px 9px;font-size:0.73rem;background:#fff;color:#111b21;" onclick="openDocumentPreviewModal('Lampiran Chat — ${esc(m.senderName)}', '${esc(m.docUrl)}', '${esc(m.docName || 'Lampiran_Chat')}')">${ICONS.fileDoc} ${esc(m.docName || 'Dokumen')}</button>
+                  </div>
+                ` : ''}
                 <div class="wa-meta">
                   <span>${esc(m.time || '')}</span>
                   ${isMine ? `<span class="wa-ticks">${ICONS.doubleCheck}</span>` : ''}
@@ -4715,153 +4679,206 @@
               </div>
             </div>
           `;
-        }).join('')}
+        }).join('') || '<div class="wa-date-divider">Belum ada pesan di ruang obrolan ini. Mulai percakapan sekarang!</div>'}
       `;
+    }
+
+    function updateMainChatMessagesOnly() {
+      const user = getCurrentUser();
+      const box = document.getElementById('mainChatScroll');
+      if (!user || !box) return;
+      const ch = window.currentChatChannel || 'general';
+      const isAtBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) < 80;
+      box.innerHTML = buildMainChatMessagesHtml(user, ch);
+      if (isAtBottom) box.scrollTop = box.scrollHeight;
     }
 
     function renderChatPage() {
       const user = getCurrentUser();
       if (!user) return renderHomePage();
-      window.unreadChatCount = 0;
-      const dms = getMemberDmChannels(user);
-      const headerMeta = getChannelHeaderMeta(window.currentChatChannel, user);
+      const ch = window.currentChatChannel || 'general';
       const pushPerm = getPushPermissionStatus();
+      const otherMembers = window.state.members.filter(m => m.id !== user.id && m.status === 'Aktif');
+      const onlineCount = window.state.members.filter(m => isMemberOnline(m)).length;
+
+      let channelTitle = 'Diskusi Umum RUBI Nusantara';
+      let channelSub = `${onlineCount} anggota online • Terenkripsi & Real-Time`;
+      let channelAvatar = 'RB';
+      let activeDmTargetId = '';
+
+      if (ch === 'rekber') {
+        channelTitle = 'Koordinasi Saksi & Rekber 3 Pihak';
+        channelSub = 'Pusat bantuan transaksi escrow & mediasi';
+        channelAvatar = '3P';
+      } else if (ch.startsWith('dm:')) {
+        const ids = ch.replace('dm:', '').split('_');
+        const otherId = ids.find(id => id !== user.id) || ids[0];
+        activeDmTargetId = otherId;
+        const other = window.state.members.find(m => m.id === otherId);
+        if (other) {
+          channelTitle = other.name;
+          channelSub = `${isMemberOnline(other) ? '● Online sekarang' : '○ Offline'} • ${other.kta}`;
+          channelAvatar = other.name.split(' ').map(s => s[0]).slice(0, 2).join('').toUpperCase();
+        }
+      }
 
       return `
-        <div class="card">
-          <div class="card-header">
-            <div class="card-title">${ICONS.chat} Chat Real-Time RUBI & Pesan Langsung (DM)</div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <div class="card" style="padding:16px;">
+          <div class="card-header" style="margin-bottom:10px;">
+            <div class="card-title">${ICONS.chat} Chat Real-Time RUBI</div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
               ${pushPerm === 'granted'
-                ? `<span class="badge badge-green">🔔 Push Notif Aktif</span>`
-                : (pushPerm !== 'unsupported'
-                    ? `<button type="button" class="btn btn-outline btn-sm" onclick="requestBrowserPushPermission()">🔔 Aktifkan Push Notif</button>`
-                    : '')}
-              <select class="form-control" style="max-width:220px;padding:6px 10px;font-size:0.8rem;" onchange="if(this.value) openDirectMessageWith(this.value)">
-                <option value="">+ Mulai DM dengan Anggota...</option>
-                ${window.state.members.filter(m => m.id !== user.id).map(m => `<option value="${m.id}">${esc(m.name)} (${esc(m.branch)})</option>`).join('')}
-              </select>
+                ? `<span class="badge badge-green">🔔 Push Notification Aktif</span>`
+                : `<button type="button" class="btn btn-primary btn-sm" onclick="requestBrowserPushPermission()">🔔 Aktifkan Push Notification</button>`}
             </div>
           </div>
 
-          <div class="tabs">
-            <button class="tab-btn ${window.currentChatChannel === 'general' ? 'active' : ''}" onclick="window.currentChatChannel='general';renderApp()"># Diskusi Umum Nasional</button>
-            <button class="tab-btn ${window.currentChatChannel === 'rekber' ? 'active' : ''}" onclick="window.currentChatChannel='rekber';renderApp()"># Koordinasi Rekber</button>
-            ${dms.map(d => `<button class="tab-btn ${window.currentChatChannel === d.channel ? 'active' : ''}" onclick="window.currentChatChannel='${d.channel}';renderApp()">${esc(d.label)}</button>`).join('')}
+          <div class="tabs" style="margin-bottom:10px;">
+            <button class="tab-btn ${ch === 'general' ? 'active' : ''}" onclick="window.currentChatChannel='general';renderApp()">Diskusi Umum</button>
+            <button class="tab-btn ${ch === 'rekber' ? 'active' : ''}" onclick="window.currentChatChannel='rekber';renderApp()">Koordinasi Rekber</button>
+          </div>
+
+          <div style="margin-bottom:12px;">
+            <div style="font-size:0.75rem;font-weight:700;color:var(--text-muted);margin-bottom:6px;">
+              Kontak Pesan Pribadi (DM 2 Anggota — Klik nama untuk obrolan langsung):
+            </div>
+            <div style="display:flex;gap:7px;overflow-x:auto;padding-bottom:4px;">
+              ${otherMembers.map(m => {
+                const online = isMemberOnline(m);
+                const isSelected = activeDmTargetId === m.id;
+                return `
+                  <button type="button" class="tab-btn ${isSelected ? 'active' : ''}" style="flex-shrink:0;display:inline-flex;align-items:center;gap:6px;" onclick="openDirectMessageWith('${m.id}')">
+                    <span class="live-dot ${online ? '' : 'offline'}" style="margin-right:0;"></span>
+                    <span>${esc(m.name)}</span>
+                  </button>
+                `;
+              }).join('') || '<span style="font-size:0.78rem;color:var(--text-muted);">Belum ada kontak anggota lain.</span>'}
+            </div>
           </div>
 
           <div class="wa-chat-wrapper">
             <div class="wa-header">
               <div class="wa-header-info">
-                <div class="wa-header-avatar">${esc(headerMeta.initials)}</div>
+                <div class="wa-header-avatar">${esc(channelAvatar)}</div>
                 <div style="min-width:0;">
-                  <div class="wa-header-title">${esc(headerMeta.title)}</div>
-                  <div class="wa-header-sub">${esc(headerMeta.subtitle)}</div>
+                  <div class="wa-header-title">${esc(channelTitle)}</div>
+                  <div class="wa-header-sub">${esc(channelSub)}</div>
                 </div>
               </div>
               <span class="badge" style="background:rgba(255,255,255,0.2);color:#fff;">Live Sync</span>
             </div>
 
-            <div id="mainChatScroll" class="wa-messages">${renderChatMessagesHtml(window.currentChatChannel)}</div>
+            <div id="mainChatScroll" class="wa-messages">
+              ${buildMainChatMessagesHtml(user, ch)}
+            </div>
 
-            <div id="mainChatDocPreview" style="display:none;padding:7px 14px;background:#d9fdd3;border-top:1px solid #b8e6b0;font-size:0.78rem;color:#111b21;align-items:center;justify-content:space-between;gap:8px;"></div>
-            <form onsubmit="sendChatMessage(event, window.currentChatChannel, 'mainChatInp', 'mainChatDoc')" class="wa-input-bar">
-              <label class="wa-circle-btn attach" title="Lampirkan Dokumen: MS Word, PDF, Excel, PPT, RAR/ZIP, Gambar (Maks. 10 MB)">
+            <div id="mainChatDocPreview" style="display:none;padding:7px 12px;background:#d9fdd3;border-top:1px solid #b8e6b0;font-size:0.76rem;color:#111b21;align-items:center;justify-content:space-between;gap:8px;"></div>
+            <form onsubmit="sendMainChatMessage(event)" class="wa-input-bar">
+              <label id="mainChatDocBtn" class="wa-circle-btn attach" title="Lampirkan Dokumen: MS Word, PDF, Excel, PPT, RAR/ZIP, Gambar (Maks. 10 MB)">
                 ${ICONS.fileDoc}
                 <input id="mainChatDoc" type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.ppt,.pptx,.rar,.zip,.7z,.txt,image/jpeg,image/png,image/webp,image/gif" style="display:none;" onchange="handleMainChatDocSelect(this)" />
               </label>
-              <input id="mainChatInp" class="wa-input-pill" placeholder="Ketik pesan..." />
+              <input id="mainChatInput" class="wa-input-pill" placeholder="Ketik pesan..." required />
               <button type="submit" class="wa-circle-btn send" title="Kirim Pesan">${ICONS.send}</button>
             </form>
           </div>
           <div class="form-hint" style="margin-top:6px;">
-            <strong>Format Lampiran Didukung:</strong> MS Word (<code>.doc/.docx</code>), PDF (<code>.pdf</code>), Excel (<code>.xls/.xlsx/.csv</code>), PowerPoint (<code>.ppt/.pptx</code>), Arsip (<code>.rar/.zip/.7z</code>), Teks (<code>.txt</code>), & Gambar (<code>JPG/PNG/WEBP</code>) • Maks. <strong>10 MB</strong>.
+            <strong>Format Lampiran Chat:</strong> MS Word (<code>.doc/.docx</code>), PDF (<code>.pdf</code>), Excel (<code>.xls/.xlsx/.csv</code>), PowerPoint (<code>.ppt/.pptx</code>), Arsip (<code>.rar/.zip/.7z</code>), Teks (<code>.txt</code>), & Gambar (<code>JPG/PNG/WEBP</code>) • Maks. <strong>10 MB</strong>.
           </div>
         </div>
       `;
     }
 
-    function handleMainChatDocSelect(inputEl) {
-      const previewEl = document.getElementById('mainChatDocPreview');
-      const file = inputEl && inputEl.files && inputEl.files[0];
-      if (!previewEl) return;
+    function handleMainChatDocSelect(inp) {
+      const bar = document.getElementById('mainChatDocPreview');
+      const btn = document.getElementById('mainChatDocBtn');
+      const file = inp && inp.files && inp.files[0];
+      if (!bar) return;
       if (!file) {
-        previewEl.style.display = 'none';
-        previewEl.innerHTML = '';
+        bar.style.display = 'none';
+        bar.innerHTML = '';
+        if (btn) btn.style.color = '';
         return;
       }
-      const sizeKb = (file.size / 1024).toFixed(1);
       const meta = getFileFormatMeta(file.name, '');
-      previewEl.style.display = 'flex';
-      previewEl.innerHTML = `
-        <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+      const sizeKb = (file.size / 1024).toFixed(1);
+      bar.style.display = 'flex';
+      bar.innerHTML = `
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
           <strong>${esc(meta.label)}:</strong> ${esc(file.name)} (${sizeKb} KB)
         </span>
-        <button type="button" class="btn btn-outline btn-sm" style="padding:2px 8px;font-size:0.72rem;" onclick="clearMainChatDoc()">Batal</button>
+        <button type="button" class="btn btn-outline btn-sm" style="padding:2px 8px;font-size:0.7rem;" onclick="clearMainChatDoc()">Batal</button>
       `;
+      if (btn) btn.style.color = 'var(--primary)';
     }
 
     function clearMainChatDoc() {
       const inp = document.getElementById('mainChatDoc');
-      const previewEl = document.getElementById('mainChatDocPreview');
       if (inp) inp.value = '';
-      if (previewEl) {
-        previewEl.style.display = 'none';
-        previewEl.innerHTML = '';
-      }
+      handleMainChatDocSelect(inp);
     }
 
-    async function sendChatMessage(e, channel, inputId, docInputId = '') {
+    async function sendMainChatMessage(e) {
       e.preventDefault();
       const user = getCurrentUser();
-      const inp = document.getElementById(inputId);
-      const docInp = docInputId ? document.getElementById(docInputId) : null;
-      const docFile = docInp && docInp.files && docInp.files[0];
-      if (!user || !inp) return;
-      const textVal = inp.value.trim();
-      if (!textVal && !docFile) return;
-
+      const inp = document.getElementById('mainChatInput');
+      const docInp = document.getElementById('mainChatDoc');
+      if (!user || !inp || !inp.value.trim()) return;
       try {
-        let docInfo = { url: '', name: '' };
-        if (docFile) {
-          docInfo = await readAndUploadDocument(docFile, 10);
-        }
+        const docFile = docInp && docInp.files && docInp.files[0];
+        const docInfo = docFile ? await readAndUploadDocument(docFile, 10) : { url: '', name: '' };
         window.state.chatMessages.push({
-          id: 'm-' + Date.now() + '-' + Math.floor(Math.random() * 99),
-          channel: channel || 'general',
+          id: 'm-' + Date.now(),
+          channel: window.currentChatChannel || 'general',
           senderId: user.id,
           senderName: user.name,
           senderKta: user.kta,
-          text: textVal || `Melampirkan berkas: ${docInfo.name}`,
+          text: inp.value.trim(),
           docUrl: docInfo.url,
           docName: docInfo.name,
           time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
         });
         inp.value = '';
-        if (docInputId === 'mainChatDoc') clearMainChatDoc();
+        if (docInp) docInp.value = '';
         saveState(true);
         renderApp();
+        const box = document.getElementById('mainChatScroll');
+        if (box) box.scrollTop = box.scrollHeight;
       } catch (err) {
-        showToast(err.message || 'Gagal mengunggah lampiran chat.');
+        showToast(err.message || 'Gagal mengunggah dokumen ke chat.');
       }
     }
 
     function renderNotificationsPage() {
       const user = getCurrentUser();
       if (!user) return renderHomePage();
-      const list = window.state.notifications || [];
+      const myLogs = (window.state.loginHistory || []).filter(l => user.isAdmin || l.memberId === user.id);
       return `
-        <div class="card">
-          <div class="card-header">
-            <div class="card-title">${ICONS.notifications} Pusat Notifikasi & Log Audit Aktivitas</div>
-            <button class="btn btn-outline btn-sm" onclick="window.state.notifications.forEach(n=>n.read=true);saveState(false);renderApp()">Tandai Semua Dibaca</button>
-          </div>
-          ${list.map(n => `
-            <div onclick="n.read=true;saveState(false);renderApp()" style="padding:11px 14px;border:1px solid var(--border);border-radius:10px;margin-bottom:8px;background:${n.read ? 'var(--surface)' : 'var(--primary-soft)'};display:flex;justify-content:space-between;align-items:center;gap:10px;cursor:pointer;">
-              <div style="font-size:0.85rem;font-weight:${n.read ? '500' : '700'};">${esc(n.text)}</div>
-              <span style="font-size:0.74rem;color:var(--text-muted);white-space:nowrap;">${esc(n.time)}</span>
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">${ICONS.notifications} Pusat Notifikasi Sistem</div>
+              <button class="btn btn-outline btn-sm" onclick="window.state.notifications.forEach(n=>n.read=true);saveState(true);renderApp();">Tandai Semua Dibaca</button>
             </div>
-          `).join('') || '<p style="font-size:0.84rem;color:var(--text-muted);">Belum ada notifikasi aktivitas.</p>'}
+            ${(window.state.notifications || []).map(n => `
+              <div style="padding:10px 12px;border-radius:10px;border:1px solid var(--border);margin-bottom:8px;background:${n.read ? 'var(--surface)' : 'var(--primary-soft)'};">
+                <div style="font-size:0.84rem;font-weight:${n.read ? '500' : '700'};">${esc(n.text)}</div>
+                <div style="font-size:0.72rem;color:var(--text-muted);margin-top:3px;">${esc(n.time)}</div>
+              </div>
+            `).join('') || '<p style="font-size:0.82rem;color:var(--text-muted);">Belum ada notifikasi.</p>'}
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">${ICONS.verify} Riwayat Login Perangkat & Audit</div>
+            </div>
+            ${myLogs.map(l => `
+              <div style="padding:10px 12px;border-radius:10px;border:1px solid var(--border);margin-bottom:8px;font-size:0.82rem;">
+                <div><strong>${esc(l.memberName)}</strong></div>
+                <div style="color:var(--text-muted);">${esc(l.device)} • ${esc(l.time)}</div>
+              </div>
+            `).join('') || '<p style="font-size:0.82rem;color:var(--text-muted);">Belum ada riwayat login tercatat.</p>'}
+          </div>
         </div>
       `;
     }
@@ -4869,42 +4886,27 @@
     function renderProfilePage() {
       const user = getCurrentUser();
       if (!user) return renderHomePage();
-      const myLogs = (window.state.loginHistory || []).filter(l => l.memberId === user.id).slice(0, 6);
       return `
         <div class="grid-2">
           <div class="card">
             <div class="card-header">
-              <div class="card-title">${ICONS.profile} Kartu Tanda Anggota (KTA) Digital QR</div>
+              <div class="card-title">${ICONS.profile} Kartu Tanda Anggota (KTA) QR Resmi</div>
             </div>
             ${buildKtaCardHtml(user, true)}
-            <div style="margin-top:16px;padding:12px;background:var(--surface-2);border-radius:12px;border:1px solid var(--border);">
-              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-                <span style="font-weight:700;font-size:0.82rem;">Status Dokumen Identitas (KTP/SIM)</span>
-                ${user.identityDocUrl ? `<span class="badge badge-green">✓ Terlampir</span>` : `<span class="badge badge-amber">Belum Diunggah</span>`}
-              </div>
-              ${user.identityDocUrl ? `
-                <button type="button" class="btn btn-outline btn-sm" style="margin-bottom:8px;" onclick="openDocumentPreviewModal('Dokumen Identitas — ${esc(user.name)}', '${esc(user.identityDocUrl)}', '${esc(user.identityDocName || 'Identitas_KTA.pdf')}')">${ICONS.fileDoc} Lihat Dokumen Identitas Saya</button>
-              ` : ''}
-              <form onsubmit="updateOwnIdentityDoc(event)" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                <input id="profDocInp" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" class="form-control" style="flex:1;min-width:180px;" required />
-                <button type="submit" class="btn btn-primary btn-sm">Perbarui Dokumen</button>
-              </form>
-              <div class="form-hint">Format: <strong>PDF, JPG, PNG, WEBP</strong> (Maks. <strong>5 MB</strong>).</div>
-            </div>
-            <div style="margin-top:16px;">
-              <div style="font-weight:700;font-size:0.84rem;margin-bottom:8px;">Riwayat Login & Perangkat Aktif</div>
-              ${myLogs.map(l => `
-                <div style="font-size:0.78rem;padding:7px 10px;border:1px solid var(--border);border-radius:8px;margin-bottom:6px;display:flex;justify-content:space-between;">
-                  <span>${esc(l.device)}</span>
-                  <span style="color:var(--text-muted);">${esc(l.time)}</span>
-                </div>
-              `).join('') || '<div style="font-size:0.78rem;color:var(--text-muted);">Belum ada riwayat login tercatat.</div>'}
+            <div style="margin-top:14px;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--surface-2);">
+              <div style="font-size:0.82rem;font-weight:700;margin-bottom:4px;">Status Dokumen Identitas Terdaftar:</div>
+              ${user.identityDocUrl
+                ? `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <span class="badge badge-green">✓ ${esc(user.identityDocName || 'Dokumen Identitas Terlampir')}</span>
+                    <button type="button" class="btn btn-outline btn-sm" onclick="openDocumentPreviewModal('Dokumen Identitas — ${esc(user.name)}', '${esc(user.identityDocUrl)}', '${esc(user.identityDocName || 'Dokumen_Identitas')}')">${ICONS.fileDoc} Pratinjau Dokumen</button>
+                  </div>`
+                : `<div style="font-size:0.78rem;color:var(--text-muted);">Belum ada dokumen identitas (KTP/SIM/Rekomendasi) yang diunggah. Anda dapat melampirkannya melalui formulir di samping.</div>`}
             </div>
           </div>
 
           <div class="card">
             <div class="card-header">
-              <div class="card-title">${ICONS.edit} Perbarui Biodata, Foto & Keamanan Akun</div>
+              <div class="card-title">${ICONS.edit} Perbarui Biodata, Dokumen & Kata Sandi</div>
             </div>
             <form onsubmit="updateMemberProfile(event)">
               <div class="form-group">
@@ -4913,84 +4915,85 @@
               </div>
               <div class="grid-2">
                 <div class="form-group">
-                  <label class="form-label">Email Aktif</label>
-                  <input id="profEmail" type="email" class="form-control" value="${esc(user.email)}" placeholder="Contoh: nama@rubi.or.id" required />
-                </div>
-                <div class="form-group">
                   <label class="form-label">Nomor WhatsApp</label>
                   <input id="profPhone" class="form-control" value="${esc(user.phone)}" placeholder="Contoh: 6281234567890" required />
                 </div>
-              </div>
-              <div class="form-group">
-                <label class="form-label">Cabang Wilayah</label>
-                <input id="profBranch" class="form-control" value="${esc(user.branch)}" placeholder="Contoh: Cabang Bandung — Jawa Barat" required />
+                <div class="form-group">
+                  <label class="form-label">Cabang Wilayah</label>
+                  <input id="profBranch" class="form-control" value="${esc(user.branch)}" placeholder="Contoh: DKI Jakarta" required />
+                </div>
               </div>
               <div class="form-group">
                 <label class="form-label">Alamat Domisili</label>
-                <textarea id="profAddress" class="form-control" rows="2" placeholder="Contoh: Jl. Dago Pakar Permai No. 12, Kota Bandung">${esc(user.address || '')}</textarea>
+                <textarea id="profAddress" class="form-control" rows="2" placeholder="Contoh: Jl. Kemang Raya No. 45, Jakarta Selatan">${esc(user.address || '')}</textarea>
               </div>
               <div class="form-group">
                 <label class="form-label">Ganti Pas Foto KTA (Opsional)</label>
                 <input id="profPhoto" type="file" accept="image/jpeg,image/png,image/webp" class="form-control" />
-                <div class="form-hint"><strong>Detail Lampiran:</strong> Pas foto formal/semi-formal berwarna. Format: <strong>JPG, PNG, WEBP</strong>.</div>
+                <div class="form-hint"><strong>Detail Lampiran:</strong> Pas foto anggota format <strong>JPG, PNG, WEBP</strong>.</div>
               </div>
               <div class="form-group">
-                <label class="form-label">Ubah Kata Sandi Baru (Kosongkan jika tidak diubah)</label>
+                <label class="form-label">Unggah / Perbarui Dokumen Identitas KTP / SIM (Opsional)</label>
+                <input id="profIdentityDoc" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" class="form-control" />
+                <div class="form-hint"><strong>Detail Lampiran:</strong> Scan KTP, SIM, atau Surat Tugas Cabang. Format: <strong>PDF, JPG, PNG, WEBP</strong> (Maks. <strong>5 MB</strong>).</div>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Kata Sandi Baru (Kosongkan jika tidak diubah)</label>
                 <div class="pw-wrap">
                   <input id="profNewPw" type="password" class="form-control" minlength="6" placeholder="Contoh: SandiBaru2026 (minimal 6 karakter)" />
                   <button type="button" class="pw-toggle" onclick="togglePasswordVisibility('profNewPw', this)">${ICONS.eye}</button>
                 </div>
               </div>
-              <button type="submit" class="btn btn-primary" style="width:100%;">Simpan Perubahan Profil</button>
+              <button id="profSaveBtn" type="submit" class="btn btn-primary" style="width:100%;">Simpan Perubahan Profil</button>
             </form>
           </div>
         </div>
       `;
     }
 
-    async function updateOwnIdentityDoc(e) {
-      e.preventDefault();
-      const user = getCurrentUser();
-      const inp = document.getElementById('profDocInp');
-      if (!user || !inp || !inp.files[0]) return;
-      try {
-        const docInfo = await readAndUploadDocument(inp.files[0], 5);
-        user.identityDocUrl = docInfo.url;
-        user.identityDocName = docInfo.name;
-        saveState(true);
-        showToast('Dokumen identitas berhasil diperbarui.');
-        renderApp();
-      } catch (err) {
-        showToast(err.message || 'Gagal memperbarui dokumen.');
-      }
-    }
-
     async function updateMemberProfile(e) {
       e.preventDefault();
       const user = getCurrentUser();
       if (!user) return;
-      user.name = document.getElementById('profName').value.trim();
-      user.email = document.getElementById('profEmail').value.trim();
-      user.phone = document.getElementById('profPhone').value.trim();
-      user.branch = document.getElementById('profBranch').value.trim();
-      user.address = document.getElementById('profAddress').value.trim();
+      const btn = document.getElementById('profSaveBtn');
+      if (btn) { btn.disabled = true; btn.textContent = 'Menyimpan Perubahan...'; }
 
-      const photoFile = document.getElementById('profPhoto').files[0];
-      if (photoFile) {
-        user.photoUrl = await readAndCompressImage(photoFile, 360);
+      try {
+        user.name = document.getElementById('profName').value.trim();
+        user.phone = document.getElementById('profPhone').value.trim();
+        user.branch = document.getElementById('profBranch').value.trim();
+        user.address = document.getElementById('profAddress').value.trim();
+
+        const photoFile = document.getElementById('profPhoto').files[0];
+        if (photoFile) {
+          user.photoUrl = await readAndCompressImage(photoFile, 360);
+        }
+
+        const docFile = document.getElementById('profIdentityDoc').files[0];
+        if (docFile) {
+          const docInfo = await readAndUploadDocument(docFile, 5);
+          user.identityDocUrl = docInfo.url;
+          user.identityDocName = docInfo.name;
+        }
+
+        const newPw = document.getElementById('profNewPw').value;
+        if (newPw && newPw.length >= 6) {
+          user.passwordHash = await sha256Hex(newPw);
+        }
+
+        localStorage.setItem(SESSION_SIG_KEY, computeSessionSignature(user));
+        saveState(true);
+        showToast('Profil anggota & lampiran berhasil diperbarui.');
+        renderApp();
+      } catch (err) {
+        showToast(err.message || 'Gagal memperbarui profil.');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Simpan Perubahan Profil'; }
       }
-      const newPw = document.getElementById('profNewPw').value;
-      if (newPw && newPw.length >= 6) {
-        user.passwordHash = await sha256Hex(newPw);
-      }
-      localStorage.setItem(SESSION_SIG_KEY, computeSessionSignature(user));
-      saveState(true);
-      showToast('Profil & pengaturan akun berhasil disimpan!');
-      renderApp();
     }
 
     /* =========================================================================
-       BAGIAN 8: PUSAT KENDALI SUPER ADMIN & SUPABASE LIVE REALTIME
+       BAGIAN 8: PANEL SUPER ADMIN (KEANGGOTAAN & DOKUMEN, REKBER, SERTIFIKAT, EVENT, BURSA, FORUM, BRANDING, SUPABASE)
        ========================================================================= */
     function switchAdminTab(tab) {
       window.currentAdminTab = tab;
@@ -5000,334 +5003,348 @@
     function renderAdminPage() {
       const user = getCurrentUser();
       if (!user || !user.isAdmin) {
-        return `<div class="card"><p style="color:var(--danger);font-weight:700;">Akses ditolak. Halaman ini khusus Pengurus Pusat (Super Admin).</p></div>`;
+        return `<div class="card"><div class="card-title">Akses Terbatas — Khusus Pengurus Pusat / Super Admin</div></div>`;
       }
+      const tab = window.currentAdminTab || 'members';
+      let tabContent = '';
 
-      const tabs = [
-        { id: 'members', label: `Verifikasi & Anggota (${window.state.pendingRegistrations.length})` },
-        { id: 'rekber', label: `Pengawasan Rekber (${window.state.rekberTx.length})` },
-        { id: 'certs', label: `E-Sertifikat (${window.state.certificates.length})` },
-        { id: 'events', label: `Event & Kontes (${window.state.events.length})` },
-        { id: 'market', label: 'Bursa & Lelang' },
-        { id: 'forum', label: 'Moderasi Forum' },
-        { id: 'branding', label: 'Branding & Pembayaran' },
-        { id: 'cloud', label: 'Supabase Live & Backup' }
-      ];
-
-      let tabBody = '';
-
-      if (window.currentAdminTab === 'members') {
-        tabBody = `
-          <div style="margin-bottom:18px;">
-            <h4 style="font-size:0.94rem;font-weight:700;margin-bottom:8px;">Antrean Pendaftaran KTA Baru (${window.state.pendingRegistrations.length})</h4>
-            ${window.state.pendingRegistrations.map(p => `
-              <div style="padding:12px;border:1px solid var(--border);border-radius:12px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
-                <div style="display:flex;align-items:center;gap:10px;">
-                  <div class="avatar">${p.photoUrl ? `<img src="${esc(p.photoUrl)}" alt="${esc(p.name)}" />` : esc(p.name.slice(0, 2).toUpperCase())}</div>
-                  <div>
-                    <strong>${esc(p.name)}</strong> (${esc(p.branch)})<br/>
-                    <span style="font-size:0.78rem;color:var(--text-muted);">${esc(p.email)} • WA: ${esc(p.phone)} • Diajukan: ${esc(p.submittedAt)}</span>
-                  </div>
-                </div>
-                <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                  ${p.identityDocUrl ? `<button type="button" class="btn btn-outline btn-sm" onclick="openDocumentPreviewModal('Dokumen Identitas — ${esc(p.name)}', '${esc(p.identityDocUrl)}', '${esc(p.identityDocName || 'Identitas_KTA')}')">${ICONS.fileDoc} Lihat Dokumen</button>` : `<span class="badge badge-amber">Tanpa Dokumen</span>`}
-                  <button class="btn btn-primary btn-sm" onclick="approvePendingRegistration('${p.id}')">${ICONS.check} Terbitkan KTA</button>
-                  <button class="btn btn-danger btn-sm" onclick="rejectPendingRegistration('${p.id}')">Tolak</button>
-                </div>
-              </div>
-            `).join('') || '<p style="font-size:0.82rem;color:var(--text-muted);">Tidak ada antrean pendaftar baru.</p>'}
-          </div>
-
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
-            <h4 style="font-size:0.94rem;font-weight:700;">Daftar Anggota Aktif & Hak Akses (${window.state.members.length})</h4>
-            <button type="button" class="btn btn-outline btn-sm" onclick="openOrgHierarchyModal()">${ICONS.info} Referensi Tingkatan & Hierarki Jabatan</button>
-          </div>
-          ${window.state.members.map(m => `
-            <div style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-              <div>
-                <strong>${esc(m.name)}</strong> • <span style="color:var(--primary);font-weight:700;">${esc(m.kta)}</span>
-                <span class="badge badge-green" style="margin-left:4px;">${esc(m.regionalLevel || 'Anggota Cabang')}</span><br/>
-                <span style="font-size:0.76rem;color:var(--text-muted);">Jabatan: <strong>${esc(m.role)}</strong> • Cabang: ${esc(m.branch)} • Status: ${esc(m.status)}</span>
-              </div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                ${m.identityDocUrl ? `<button type="button" class="btn btn-outline btn-sm" onclick="openDocumentPreviewModal('Dokumen Identitas — ${esc(m.name)}', '${esc(m.identityDocUrl)}', '${esc(m.identityDocName || 'Identitas_KTA')}')">${ICONS.fileDoc} Dokumen</button>` : ''}
-                <button class="btn btn-outline btn-sm" onclick="openEditMemberModal('${m.id}')">${ICONS.edit} Edit / Jabatan</button>
-                <button class="btn btn-outline btn-sm" onclick="toggleMemberWitness('${m.id}')">${m.isWitness ? '★ Saksi Rekber' : 'Jadikan Saksi'}</button>
-                ${m.id !== user.id ? `<button class="btn btn-danger btn-sm" onclick="deleteMemberById('${m.id}')">${ICONS.trash}</button>` : ''}
+      if (tab === 'members') {
+        const regListHtml = (window.state.pendingRegistrations || []).map(p => `
+          <div style="padding:12px;border:1px solid var(--border);border-radius:12px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+            <div>
+              <strong>${esc(p.name)}</strong> (${esc(p.branch)})<br/>
+              <span style="font-size:0.78rem;color:var(--text-muted);">${esc(p.email)} • WA: ${esc(p.phone)} • Diajukan: ${esc(p.submittedAt)}</span>
+              <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;">
+                ${p.identityDocUrl
+                  ? `<button type="button" class="btn btn-outline btn-sm" onclick="openDocumentPreviewModal('Dokumen Identitas — ${esc(p.name)}', '${esc(p.identityDocUrl)}', '${esc(p.identityDocName || 'Identitas_Calon_Anggota')}')">${ICONS.fileDoc} Lihat Dokumen Identitas (${esc(p.identityDocName || 'Berkas')})</button>`
+                  : `<span class="badge badge-amber">Tanpa Lampiran Dokumen</span>`}
+                ${p.photoUrl
+                  ? `<button type="button" class="btn btn-outline btn-sm" onclick="openDocumentPreviewModal('Pas Foto KTA — ${esc(p.name)}', '${esc(p.photoUrl)}', 'Pas_Foto_${esc(p.name)}.jpg')">${ICONS.camera} Lihat Pas Foto</button>`
+                  : ''}
               </div>
             </div>
-          `).join('')}
-        `;
-      } else if (window.currentAdminTab === 'rekber') {
-        tabBody = `
-          <h4 style="font-size:0.94rem;font-weight:700;margin-bottom:10px;">Pengawasan Seluruh Transaksi Rekber 3 Pihak</h4>
-          ${window.state.rekberTx.map(tx => `
-            <div style="padding:12px;border:1px solid var(--border);border-radius:10px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-              <div>
-                <strong>${esc(tx.id)}</strong> — ${esc(tx.itemTitle)} (${formatRupiah(tx.amount)})<br/>
-                <span style="font-size:0.76rem;color:var(--text-muted);">${esc(tx.buyerName)} ↔ ${esc(tx.sellerName)} • Saksi: ${esc(tx.witnessName)} • Status: <strong>${esc(tx.statusLabel)}</strong></span>
-              </div>
-              <button class="btn btn-primary btn-sm" onclick="window.activeRekberId='${tx.id}';navigateTo('rekber')">Masuk Ruang Akad</button>
+            <div style="display:flex;gap:6px;">
+              <button class="btn btn-primary btn-sm" onclick="approveRegistration('${p.id}')">${ICONS.check} Setujui & Terbitkan KTA</button>
+              <button class="btn btn-danger btn-sm" onclick="rejectRegistration('${p.id}')">Tolak</button>
             </div>
-          `).join('')}
+          </div>
+        `).join('') || '<p style="font-size:0.82rem;color:var(--text-muted);margin-bottom:16px;">Tidak ada pendaftar baru dalam antrean.</p>';
+
+        const activeListHtml = window.state.members.map(m => `
+          <div style="padding:12px;border:1px solid var(--border);border-radius:12px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+            <div style="min-width:220px;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong>${esc(m.name)}</strong>
+                <span class="badge badge-green">${esc(m.kta)}</span>
+                <span class="badge">${esc(m.regionalLevel || 'Anggota Cabang')}</span>
+              </div>
+              <div style="font-size:0.78rem;color:var(--text-muted);margin-top:2px;">
+                Jabatan: <strong>${esc(m.role)}</strong> • Cabang: ${esc(m.branch)} • Status: <strong>${esc(m.status)}</strong>
+              </div>
+              ${m.identityDocUrl ? `
+                <div style="margin-top:6px;">
+                  <button type="button" class="btn btn-outline btn-sm" onclick="openDocumentPreviewModal('Dokumen Identitas — ${esc(m.name)} (${esc(m.kta)})', '${esc(m.identityDocUrl)}', '${esc(m.identityDocName || 'Identitas_Anggota')}')">${ICONS.fileDoc} Dokumen Identitas (${esc(m.identityDocName || 'Berkas')})</button>
+                </div>
+              ` : ''}
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn btn-outline btn-sm" onclick="openEditMemberPositionModal('${m.id}')">${ICONS.edit} Atur Jabatan & Tingkat</button>
+              <button class="btn btn-outline btn-sm" onclick="toggleMemberWitness('${m.id}')">${m.isWitness ? '✓ Admin Saksi' : '+ Jadikan Saksi'}</button>
+              <button class="btn btn-outline btn-sm" onclick="toggleMemberAdmin('${m.id}')">${m.isAdmin ? '✓ Super Admin' : '+ Super Admin'}</button>
+              ${m.id !== user.id ? `<button class="btn btn-danger btn-sm" onclick="toggleMemberSuspend('${m.id}')">${m.status === 'Aktif' ? 'Nonaktifkan' : 'Aktifkan'}</button>` : ''}
+            </div>
+          </div>
+        `).join('');
+
+        tabContent = `
+          <div style="padding:14px;background:var(--surface-2);border-radius:12px;border:1px solid var(--border);margin-bottom:16px;">
+            <div style="font-weight:700;font-size:0.88rem;margin-bottom:8px;">Struktur Hirarki Wilayah & Kedudukan Kepengurusan RUBI</div>
+            <div class="grid-2" style="gap:8px;">
+              ${ORG_REGIONAL_LEVELS.map(lv => `
+                <div style="padding:8px 10px;background:var(--surface);border-radius:8px;border:1px solid var(--border);font-size:0.76rem;">
+                  <div style="font-weight:700;color:var(--primary);">${esc(lv.value)}</div>
+                  <div style="color:var(--text-muted);margin-top:2px;">${esc(lv.desc)}</div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+          <h4 style="font-size:0.92rem;margin-bottom:10px;">Antrean Verifikasi Pendaftaran Anggota & Dokumen Identitas (${(window.state.pendingRegistrations || []).length})</h4>
+          ${regListHtml}
+          <h4 style="font-size:0.92rem;margin:16px 0 10px;">Daftar Anggota Aktif & Susunan Pengurus (${window.state.members.length})</h4>
+          ${activeListHtml}
         `;
-      } else if (window.currentAdminTab === 'certs') {
-        tabBody = `
-          <form onsubmit="issueNewCertificate(event)" style="padding:14px;background:var(--surface-2);border-radius:12px;margin-bottom:14px;">
-            <div style="font-weight:700;font-size:0.9rem;margin-bottom:8px;">Terbitkan E-Sertifikat Penghargaan QR Baru</div>
-            <div class="grid-3">
+      } else if (tab === 'rekber') {
+        tabContent = window.state.rekberTx.map(tx => `
+          <div style="padding:12px;border:1px solid var(--border);border-radius:12px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+            <div>
+              <strong>${esc(tx.id)}</strong> — ${esc(tx.itemTitle)} (${formatRupiah(tx.amount)})<br/>
+              <span style="font-size:0.78rem;color:var(--text-muted);">Pembeli: ${esc(tx.buyerName)} • Penjual: ${esc(tx.sellerName)} • Saksi: ${esc(tx.witnessName)} • Status: <strong>${esc(tx.statusLabel)}</strong></span>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button class="btn btn-primary btn-sm" onclick="window.activeRekberId='${tx.id}';navigateTo('rekber')">Buka Ruang Akad</button>
+              <button class="btn btn-danger btn-sm" onclick="deleteRekberTx('${tx.id}')">${ICONS.trash}</button>
+            </div>
+          </div>
+        `).join('') || '<p style="font-size:0.82rem;color:var(--text-muted);">Belum ada transaksi Rekber.</p>';
+      } else if (tab === 'certificates') {
+        tabContent = `
+          <form onsubmit="issueNewCertificate(event)" class="card" style="background:var(--surface-2);margin-bottom:16px;">
+            <h4 style="font-size:0.9rem;margin-bottom:10px;">Terbitkan E-Sertifikat Penghargaan & QR Resmi</h4>
+            <div class="grid-2">
               <div class="form-group">
-                <label class="form-label">Pilih Anggota Penerima</label>
-                <select id="certMemberId" class="form-control" required>
-                  ${window.state.members.map(m => `<option value="${m.id}">${esc(m.name)} (${esc(m.kta)})</option>`).join('')}
+                <label class="form-label">Nomor KTA Penerima</label>
+                <select id="certOwnerKta" class="form-control" required>
+                  ${window.state.members.map(m => `<option value="${esc(m.kta)}">${esc(m.name)} (${esc(m.kta)})</option>`).join('')}
                 </select>
               </div>
               <div class="form-group">
-                <label class="form-label">Nama Pohon & Spesies</label>
-                <input id="certTreeName" class="form-control" placeholder="Contoh: Sancang (Premna microphylla)" required />
-              </div>
-              <div class="form-group">
-                <label class="form-label">Predikat / Penghargaan</label>
-                <input id="certAward" class="form-control" placeholder="Contoh: Best in Show Kelas Madya" required />
+                <label class="form-label">Nama / Spesies Pohon Bonsai</label>
+                <input id="certTreeName" class="form-control" placeholder="Contoh: Santigi Karang (Pemphis acidula)" required />
               </div>
             </div>
             <div class="form-group">
-              <label class="form-label">Unggah Scan Piagam Fisik / Foto Pohon Juara (Opsional)</label>
+              <label class="form-label">Predikat Penghargaan / Kelas Kontes</label>
+              <input id="certAward" class="form-control" placeholder="Contoh: Best in Show Kelas Utama — RUBI Cup 2026" required />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Scan Piagam Fisik / Foto Pohon Juara (Opsional)</label>
               <input id="certDoc" type="file" accept=".pdf,.doc,.docx,image/jpeg,image/png,image/webp" class="form-control" />
-              <div class="form-hint"><strong>Detail Lampiran:</strong> Piagam juara bertanda tangan juri atau foto pohon pemenang di meja kontes. Format: <strong>PDF, MS Word (.doc/.docx), JPG, PNG, WEBP</strong> (Maks. <strong>5 MB</strong>).</div>
+              <div class="form-hint"><strong>Detail Lampiran:</strong> Scan piagam bertanda tangan juri atau foto dokumentasi pohon juara. Format: <strong>PDF, MS Word (.doc/.docx), JPG, PNG, WEBP</strong> (Maks. <strong>5 MB</strong>).</div>
             </div>
             <button id="certSubmitBtn" type="submit" class="btn btn-primary btn-sm">${ICONS.plus} Terbitkan E-Sertifikat QR</button>
           </form>
           ${window.state.certificates.map(c => `
-            <div style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div style="padding:12px;border:1px solid var(--border);border-radius:12px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
               <div>
                 <strong>${esc(c.serial)}</strong> — ${esc(c.ownerName)} (${esc(c.ownerKta)})<br/>
-                <span style="font-size:0.78rem;color:var(--primary);">${esc(c.treeName)} • ${esc(c.award)}</span>
+                <span style="font-size:0.78rem;color:var(--text-muted);">${esc(c.treeName)} • ${esc(c.award)}</span>
               </div>
               <div style="display:flex;gap:6px;">
                 ${c.docUrl ? `<button type="button" class="btn btn-outline btn-sm" onclick="openDocumentPreviewModal('Piagam / Foto Pohon — ${esc(c.serial)}', '${esc(c.docUrl)}', '${esc(c.docName || 'Piagam.pdf')}')">${ICONS.fileDoc} Lampiran</button>` : ''}
-                <button class="btn btn-outline btn-sm" onclick="window._lastVerifyQuery='${esc(c.serial)}';navigateTo('verify')">Lihat QR</button>
+                <button class="btn btn-outline btn-sm" onclick="window._lastVerifyQuery='${esc(c.serial)}';navigateTo('verify')">Lihat & Cetak</button>
+                <button class="btn btn-danger btn-sm" onclick="deleteCertificate('${esc(c.serial)}')">${ICONS.trash}</button>
               </div>
             </div>
           `).join('')}
         `;
-      } else if (window.currentAdminTab === 'events') {
-        tabBody = `
-          <form onsubmit="adminCreateEvent(event)" style="padding:14px;background:var(--surface-2);border-radius:12px;margin-bottom:14px;">
-            <div style="font-weight:700;font-size:0.9rem;margin-bottom:8px;">Tambah Agenda Event & Kontes Baru</div>
+      } else if (tab === 'events') {
+        tabContent = `
+          <form onsubmit="createNewEventAdmin(event)" class="card" style="background:var(--surface-2);margin-bottom:16px;">
+            <h4 style="font-size:0.9rem;margin-bottom:10px;">Buat Agenda Event / Kontes Baru</h4>
             <div class="grid-2">
               <div class="form-group">
                 <label class="form-label">Judul Event / Kontes</label>
-                <input id="admEvTitle" class="form-control" placeholder="Contoh: Pameran Bonsai Nasional RUBI Cup 2026" required />
+                <input id="evNewTitle" class="form-control" placeholder="Contoh: Pameran Bonsai Regional Jawa Tengah 2026" required />
               </div>
               <div class="form-group">
                 <label class="form-label">Tanggal Pelaksanaan</label>
-                <input id="admEvDate" class="form-control" placeholder="Contoh: 25-12-2026" required />
+                <input id="evNewDate" class="form-control" placeholder="Contoh: 15-01-2027" required />
               </div>
             </div>
             <div class="grid-3">
               <div class="form-group">
                 <label class="form-label">Lokasi</label>
-                <input id="admEvLoc" class="form-control" placeholder="Contoh: Lapangan Banteng, Jakarta Pusat" required />
+                <input id="evNewLoc" class="form-control" placeholder="Contoh: Taman Balekambang, Surakarta" required />
               </div>
               <div class="form-group">
-                <label class="form-label">Biaya Daftar (Rp)</label>
-                <input id="admEvFee" type="number" class="form-control" value="150000" placeholder="Contoh: 150000" required />
+                <label class="form-label">Biaya Pendaftaran (Rp)</label>
+                <input id="evNewFee" type="number" class="form-control" value="150000" placeholder="Contoh: 150000" required />
               </div>
               <div class="form-group">
-                <label class="form-label">Kuota Peserta</label>
-                <input id="admEvQuota" type="number" class="form-control" value="200" placeholder="Contoh: 200" required />
+                <label class="form-label">Kuota Pohon</label>
+                <input id="evNewQuota" type="number" class="form-control" value="200" placeholder="Contoh: 200" required />
               </div>
             </div>
             <div class="form-group">
-              <label class="form-label">Deskripsi Singkat</label>
-              <textarea id="admEvDesc" class="form-control" rows="2" placeholder="Contoh: Kontes terbuka kelas Prospek, Pratama, Madya, Utama berhadiah trofi dan E-Sertifikat QR." required></textarea>
+              <label class="form-label">Deskripsi & Ketentuan Kelas</label>
+              <textarea id="evNewDesc" class="form-control" rows="2" placeholder="Contoh: Terbuka untuk kelas Prospek, Pratama, Madya, dan Utama." required></textarea>
             </div>
             <div class="form-group">
               <label class="form-label">Unggah Juklak / Panduan Kontes (Opsional)</label>
-              <input id="admEvDoc" type="file" accept=".pdf,.doc,.docx,image/jpeg,image/png,image/webp" class="form-control" />
-              <div class="form-hint"><strong>Detail Lampiran:</strong> Petunjuk pelaksanaan, aturan ukuran pot/pohon, & jadwal penjurian. Format: <strong>PDF, MS Word (.doc/.docx), JPG, PNG, WEBP</strong> (Maks. <strong>8 MB</strong>).</div>
+              <input id="evNewGuideDoc" type="file" accept=".pdf,.doc,.docx,image/jpeg,image/png,image/webp" class="form-control" />
+              <div class="form-hint"><strong>Detail Lampiran:</strong> Buku petunjuk teknis (Juklak), jadwal penjurian, atau poster resmi. Format: <strong>PDF, MS Word (.doc/.docx), JPG, PNG, WEBP</strong> (Maks. <strong>8 MB</strong>).</div>
             </div>
-            <button id="admEvSubmitBtn" type="submit" class="btn btn-primary btn-sm">${ICONS.plus} Simpan & Terbitkan Event</button>
+            <button id="evNewSubmitBtn" type="submit" class="btn btn-primary btn-sm">${ICONS.plus} Terbitkan Event</button>
           </form>
           ${window.state.events.map(ev => `
-            <div style="padding:12px;border:1px solid var(--border);border-radius:10px;margin-bottom:10px;">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
-                <div>
-                  <strong>${esc(ev.title)}</strong> (${esc(ev.date)})<br/>
-                  <span style="font-size:0.78rem;color:var(--text-muted);">${esc(ev.location)} • Peserta: ${(ev.registrants || []).length}/${ev.quota}</span>
-                </div>
-                <div style="display:flex;gap:6px;">
-                  ${ev.guideDocUrl ? `<button type="button" class="btn btn-outline btn-sm" onclick="openDocumentPreviewModal('Juklak Kontes — ${esc(ev.title)}', '${esc(ev.guideDocUrl)}', '${esc(ev.guideDocName || 'Juklak_Kontes.pdf')}')">${ICONS.fileDoc} Juklak</button>` : ''}
-                  <button class="btn btn-danger btn-sm" onclick="window.state.events=window.state.events.filter(x=>x.id!=='${ev.id}');saveState(true);renderApp()">Hapus</button>
-                </div>
+            <div style="padding:12px;border:1px solid var(--border);border-radius:12px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+              <div>
+                <strong>${esc(ev.title)}</strong> (${esc(ev.date)})<br/>
+                <span style="font-size:0.78rem;color:var(--text-muted);">${esc(ev.location)} • Peserta: ${(ev.registrants || []).length}/${ev.quota}</span>
               </div>
-              ${(ev.registrants && ev.registrants.length) ? `
-                <div style="padding-top:8px;border-top:1px dashed var(--border);display:flex;flex-direction:column;gap:4px;">
-                  <div style="font-size:0.74rem;font-weight:700;color:var(--text-muted);">Daftar Peserta Terdaftar:</div>
-                  ${ev.registrants.map(r => `
-                    <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.77rem;padding:4px 8px;background:var(--surface-2);border-radius:6px;">
-                      <span><strong>${esc(r.name)}</strong> (${esc(r.kta)}) • ${esc(r.category)} • WA: ${esc(r.phone)}</span>
-                      ${r.proofUrl ? `<button type="button" class="btn btn-outline btn-sm" style="padding:2px 8px;font-size:0.7rem;" onclick="openDocumentPreviewModal('Bukti Pendaftaran — ${esc(r.name)}', '${esc(r.proofUrl)}', '${esc(r.proofName || 'Bukti_Daftar.pdf')}')">${ICONS.fileDoc} Bukti Daftar</button>` : `<span style="color:var(--text-muted);font-size:0.7rem;">Tanpa lampiran</span>`}
-                    </div>
-                  `).join('')}
-                </div>
-              ` : ''}
+              <div style="display:flex;gap:6px;">
+                ${ev.guideDocUrl ? `<button type="button" class="btn btn-outline btn-sm" onclick="openDocumentPreviewModal('Juklak — ${esc(ev.title)}', '${esc(ev.guideDocUrl)}', '${esc(ev.guideDocName || 'Juklak.pdf')}')">${ICONS.fileDoc} Juklak</button>` : ''}
+                <button class="btn btn-danger btn-sm" onclick="deleteEventAdmin('${ev.id}')">${ICONS.trash}</button>
+              </div>
             </div>
           `).join('')}
         `;
-      } else if (window.currentAdminTab === 'market') {
-        tabBody = `
-          <h4 style="font-size:0.94rem;font-weight:700;margin-bottom:8px;">Moderasi Etalase Bursa (${window.state.listings.length})</h4>
+      } else if (tab === 'market') {
+        tabContent = `
+          <h4 style="font-size:0.9rem;margin-bottom:10px;">Moderasi Etalase Bursa (${window.state.listings.length})</h4>
           ${window.state.listings.map(l => `
-            <div style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-              <div><strong>${esc(l.title)}</strong> — ${formatRupiah(l.price)} (${esc(l.sellerName)}) • Status: <strong>${esc(l.status)}</strong></div>
-              <div style="display:flex;gap:6px;">
-                <button class="btn btn-outline btn-sm" onclick="const item=window.state.listings.find(x=>x.id==='${l.id}');if(item){item.status=item.status==='Tersedia'?'Terjual':'Tersedia';saveState(true);renderApp();}">Ubah Status</button>
-                <button class="btn btn-danger btn-sm" onclick="window.state.listings=window.state.listings.filter(x=>x.id!=='${l.id}');saveState(true);renderApp()">Hapus</button>
-              </div>
+            <div style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <div><strong>${esc(l.title)}</strong> — ${formatRupiah(l.price)} (${esc(l.sellerName)})</div>
+              <button class="btn btn-danger btn-sm" onclick="deleteListingAdmin('${l.id}')">${ICONS.trash}</button>
             </div>
           `).join('')}
-          <h4 style="font-size:0.94rem;font-weight:700;margin:14px 0 8px;">Moderasi Lot Lelang (${window.state.auctions.length})</h4>
+          <h4 style="font-size:0.9rem;margin:16px 0 10px;">Moderasi Lot Lelang (${window.state.auctions.length})</h4>
           ${window.state.auctions.map(a => `
-            <div style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
               <div><strong>${esc(a.title)}</strong> — Bid Tertinggi: ${formatRupiah(a.currentBid)} (${esc(a.status)})</div>
               <div style="display:flex;gap:6px;">
-                <button class="btn btn-outline btn-sm" onclick="const auc=window.state.auctions.find(x=>x.id==='${a.id}');if(auc){auc.status=auc.status==='Berlangsung'?'Ditutup':'Berlangsung';saveState(true);renderApp();}">Buka/Tutup</button>
-                <button class="btn btn-danger btn-sm" onclick="window.state.auctions=window.state.auctions.filter(x=>x.id!=='${a.id}');saveState(true);renderApp()">Hapus</button>
+                ${a.status === 'Berlangsung' ? `<button class="btn btn-outline btn-sm" onclick="closeAuctionAdmin('${a.id}')">Tutup Lelang</button>` : ''}
+                <button class="btn btn-danger btn-sm" onclick="deleteAuctionAdmin('${a.id}')">${ICONS.trash}</button>
               </div>
             </div>
           `).join('')}
         `;
-      } else if (window.currentAdminTab === 'forum') {
-        tabBody = `
-          <h4 style="font-size:0.94rem;font-weight:700;margin-bottom:8px;">Moderasi Topik Forum Komunitas (${window.state.posts.length})</h4>
-          ${window.state.posts.map(p => `
-            <div style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
-              <div><strong>${esc(p.title)}</strong> — Oleh: ${esc(p.authorName)} (${(p.comments || []).length} komentar)</div>
-              <button class="btn btn-danger btn-sm" onclick="window.state.posts=window.state.posts.filter(x=>x.id!=='${p.id}');saveState(true);renderApp()">Hapus Topik</button>
-            </div>
-          `).join('')}
-        `;
-      } else if (window.currentAdminTab === 'branding') {
+      } else if (tab === 'forum') {
+        tabContent = window.state.posts.map(p => `
+          <div style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <div><strong>${esc(p.title)}</strong> — oleh ${esc(p.authorName)} (${(p.comments || []).length} komentar)</div>
+            <button class="btn btn-danger btn-sm" onclick="deletePostAdmin('${p.id}')">${ICONS.trash}</button>
+          </div>
+        `).join('') || '<p style="font-size:0.82rem;color:var(--text-muted);">Belum ada topik forum.</p>';
+      } else if (tab === 'branding') {
         const b = window.state.branding;
         const pg = window.state.paymentGateway;
-        tabBody = `
+        tabContent = `
           <form onsubmit="saveAdminBrandingAndPayment(event)">
-            <h4 style="font-size:0.94rem;font-weight:700;margin-bottom:8px;">Identitas Organisasi, Logo & Banner Beranda</h4>
+            <h4 style="font-size:0.92rem;margin-bottom:10px;">Identitas & Branding Organisasi</h4>
             <div class="grid-2">
               <div class="form-group">
                 <label class="form-label">Singkatan Organisasi</label>
-                <input id="brdOrgName" class="form-control" value="${esc(b.orgName)}" placeholder="Contoh: RUBI" required />
+                <input id="admOrgName" class="form-control" value="${esc(b.orgName)}" placeholder="Contoh: RUBI" required />
               </div>
               <div class="form-group">
                 <label class="form-label">Nama Lengkap Organisasi</label>
-                <input id="brdFullName" class="form-control" value="${esc(b.orgFullName)}" placeholder="Contoh: Rumah Bonsai Indonesia" required />
+                <input id="admOrgFull" class="form-control" value="${esc(b.orgFullName)}" placeholder="Contoh: Rumah Bonsai Indonesia" required />
               </div>
             </div>
             <div class="form-group">
-              <label class="form-label">Tagline Utama</label>
-              <input id="brdTagline" class="form-control" value="${esc(b.tagline)}" placeholder="Contoh: Wadah Silaturahmi, Edukasi & Rekber Aman Pelaku Bonsai Nusantara" />
+              <label class="form-label">Tagline Beranda</label>
+              <input id="admTagline" class="form-control" value="${esc(b.tagline)}" placeholder="Contoh: Wadah Silaturahmi, Edukasi & Rekber Bonsai Nusantara" required />
             </div>
             <div class="grid-2">
               <div class="form-group">
-                <label class="form-label">Unggah Logo Organisasi (Opsional)</label>
-                <input id="brdLogoFile" type="file" accept="image/*" class="form-control" />
-              </div>
-              <div class="form-group">
-                <label class="form-label">Unggah Banner Beranda 1:1 (Opsional)</label>
-                <input id="brdBannerFile" type="file" accept="image/*" class="form-control" />
-              </div>
-            </div>
-            <div class="grid-3">
-              <div class="form-group">
                 <label class="form-label">Email Sekretariat</label>
-                <input id="brdEmail" class="form-control" value="${esc(b.contactEmail)}" placeholder="Contoh: sekretariat@rubi.or.id" />
+                <input id="admEmail" class="form-control" value="${esc(b.contactEmail)}" placeholder="Contoh: sekretariat@rubi.or.id" required />
               </div>
               <div class="form-group">
                 <label class="form-label">WhatsApp Sekretariat (628...)</label>
-                <input id="brdWa" class="form-control" value="${esc(b.contactWa)}" placeholder="Contoh: 6281234567890" />
-              </div>
-              <div class="form-group">
-                <label class="form-label">Alamat Sekretariat</label>
-                <input id="brdAddr" class="form-control" value="${esc(b.address)}" placeholder="Contoh: Jl. Taman Bonsai Nusantara No. 18, Jakarta Selatan" />
-              </div>
-            </div>
-
-            <h4 style="font-size:0.94rem;font-weight:700;margin:14px 0 8px;">Rekening Escrow Resmi Rekber 3 Pihak</h4>
-            <div class="grid-3">
-              <div class="form-group">
-                <label class="form-label">Nama Bank Escrow</label>
-                <input id="pgBank" class="form-control" value="${esc(pg.bankName)}" placeholder="Contoh: Bank Mandiri (Escrow Resmi RUBI)" />
-              </div>
-              <div class="form-group">
-                <label class="form-label">Nomor Rekening</label>
-                <input id="pgAccNum" class="form-control" value="${esc(pg.accountNumber)}" placeholder="Contoh: 123-00-0987654-3" />
-              </div>
-              <div class="form-group">
-                <label class="form-label">Atas Nama Rekening</label>
-                <input id="pgAccHolder" class="form-control" value="${esc(pg.accountHolder)}" placeholder="Contoh: Perkumpulan Rumah Bonsai Indonesia" />
+                <input id="admWa" class="form-control" value="${esc(b.contactWa)}" placeholder="Contoh: 6281234567890" required />
               </div>
             </div>
             <div class="form-group">
-              <label class="form-label">Catatan Instruksi Transfer</label>
-              <input id="pgNote" class="form-control" value="${esc(pg.qrisNote)}" placeholder="Contoh: Transfer wajib menyertakan 3 digit kode unik transaksi Rekber." />
+              <label class="form-label">Alamat Sekretariat</label>
+              <input id="admAddress" class="form-control" value="${esc(b.address)}" placeholder="Contoh: Jl. Taman Bonsai Nusantara No. 18, Jakarta Selatan" required />
             </div>
-            <button type="submit" class="btn btn-primary">Simpan Branding & Rekening Escrow</button>
+            <div class="grid-2">
+              <div class="form-group">
+                <label class="form-label">Unggah Logo Organisasi (1:1 Persegi)</label>
+                <input id="admLogoFile" type="file" accept="image/*" class="form-control" />
+                <div class="form-hint">Rekomendasi: rasio 1:1 (256×256 px), format PNG/WEBP/JPG.</div>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Unggah Banner Beranda (Kotak 1:1 Persegi)</label>
+                <input id="admBannerFile" type="file" accept="image/*" class="form-control" />
+                <div class="form-hint">Rekomendasi: rasio kotak 1:1 (600×600 px atau 800×800 px), seluruh gambar tampil utuh tanpa terpotong.</div>
+              </div>
+            </div>
+
+            <h4 style="font-size:0.92rem;margin:16px 0 10px;">Rekening Escrow Resmi Rekber 3 Pihak</h4>
+            <div class="grid-3">
+              <div class="form-group">
+                <label class="form-label">Nama Bank Escrow</label>
+                <input id="admBankName" class="form-control" value="${esc(pg.bankName)}" placeholder="Contoh: Bank Mandiri (Escrow Resmi RUBI)" required />
+              </div>
+              <div class="form-group">
+                <label class="form-label">Nomor Rekening</label>
+                <input id="admBankAcc" class="form-control" value="${esc(pg.accountNumber)}" placeholder="Contoh: 123-00-0987654-3" required />
+              </div>
+              <div class="form-group">
+                <label class="form-label">Atas Nama Pemilik Rekening</label>
+                <input id="admBankHolder" class="form-control" value="${esc(pg.accountHolder)}" placeholder="Contoh: Perkumpulan Rumah Bonsai Indonesia" required />
+              </div>
+            </div>
+            <button type="submit" class="btn btn-primary">Simpan Pengaturan Branding & Rekening</button>
           </form>
         `;
-      } else if (window.currentAdminTab === 'cloud') {
+      } else if (tab === 'cloud') {
         const cc = window.state.cloudConfig || {};
-        const usagePct = getStorageUsagePercent();
-        const sqlScript = `-- 1. Buat tabel sinkronisasi portal RUBI\ncreate table if not exists public.rubi_portal_state (\n  id text primary key,\n  updated_at bigint not null default 0,\n  payload jsonb not null\n);\n\n-- 2. Aktifkan keamanan RLS dan izinkan akses baca/tulis portal\nalter table public.rubi_portal_state enable row level security;\ncreate policy "Public read rubi state" on public.rubi_portal_state for select using (true);\ncreate policy "Public write rubi state" on public.rubi_portal_state for insert with check (true);\ncreate policy "Public update rubi state" on public.rubi_portal_state for update using (true);\n\n-- 3. Aktifkan Supabase Realtime pada tabel rubi_portal_state\nalter publication supabase_realtime add table public.rubi_portal_state;\n\n-- 4. Buat bucket media rubi-media (Publik)\ninsert into storage.buckets (id, name, public) values ('rubi-media', 'rubi-media', true) on conflict (id) do nothing;\ncreate policy "Public read rubi-media" on storage.objects for select using (bucket_id = 'rubi-media');\ncreate policy "Public upload rubi-media" on storage.objects for insert with check (bucket_id = 'rubi-media');`;
+        const usage = getStorageUsagePercent();
+        const sqlSetupSnippet = `-- 1. Buat tabel sinkronisasi portal RUBI
+create table if not exists public.rubi_portal_state (
+  id text primary key,
+  updated_at bigint not null default 0,
+  payload jsonb not null default '{}'::jsonb
+);
 
-        tabBody = `
-          <div style="padding:14px;background:var(--primary-soft);border:1px solid var(--primary);border-radius:12px;margin-bottom:16px;">
+-- 2. Aktifkan Realtime untuk tabel rubi_portal_state
+alter publication supabase_realtime add table public.rubi_portal_state;
+
+-- 3. Izinkan baca/tulis publik via Publishable Key (RLS)
+alter table public.rubi_portal_state enable row level security;
+drop policy if exists "rubi_public_all" on public.rubi_portal_state;
+create policy "rubi_public_all" on public.rubi_portal_state
+  for all using (true) with check (true);
+
+-- 4. Buat bucket publik rubi-media untuk foto KTA, bukti transfer & dokumen PDF/Word
+insert into storage.buckets (id, name, public)
+values ('rubi-media', 'rubi-media', true)
+on conflict (id) do nothing;
+
+drop policy if exists "rubi_media_public_all" on storage.objects;
+create policy "rubi_media_public_all" on storage.objects
+  for all using (bucket_id = 'rubi-media') with check (bucket_id = 'rubi-media');`;
+
+        tabContent = `
+          <div style="padding:14px;border-radius:12px;border:1px solid var(--primary);background:var(--primary-soft);margin-bottom:16px;">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
-              <strong style="color:var(--primary);font-size:0.94rem;">${ICONS.cloud} Supabase Live Realtime Database & Storage</strong>
+              <div style="font-weight:800;font-size:0.95rem;color:var(--primary);display:flex;align-items:center;gap:6px;">
+                ${ICONS.cloud} Supabase Live Realtime Database & Storage
+              </div>
               <span class="badge badge-green">${esc(window.supabaseLiveStatus)}</span>
             </div>
             <p style="font-size:0.8rem;color:var(--text);">
-              Terhubung ke Project Supabase untuk sinkronisasi otomatis real-time antar perangkat (chat, transaksi Rekber, lelang, KTA QR) serta unggah foto/dokumen ke bucket <code>rubi-media</code>.
+              Terhubung ke Project Supabase untuk sinkronisasi otomatis <em>real-time</em> antar perangkat (chat, transaksi Rekber, lelang, KTA QR) serta unggah foto/dokumen ke bucket <code>rubi-media</code>.
             </p>
           </div>
 
-          <form onsubmit="saveSupabaseConfig(event)" style="margin-bottom:18px;">
+          <form onsubmit="saveSupabaseConfig(event)" style="margin-bottom:16px;">
             <div class="grid-2">
               <div class="form-group">
                 <label class="form-label">Supabase Project URL</label>
-                <input id="sbUrlInp" class="form-control" value="${esc(cc.supabaseUrl || DEFAULT_SUPABASE_URL)}" placeholder="https://xxxx.supabase.co" required />
+                <input id="sbUrlInp" class="form-control" value="${esc(cc.supabaseUrl || DEFAULT_SUPABASE_URL)}" placeholder="https://xxxxx.supabase.co" required />
               </div>
               <div class="form-group">
                 <label class="form-label">Supabase Publishable Key (anon key)</label>
                 <input id="sbKeyInp" class="form-control" value="${esc(cc.supabaseAnonKey || DEFAULT_SUPABASE_ANON_KEY)}" placeholder="sb_publishable_..." required />
               </div>
             </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
               <button type="submit" class="btn btn-primary btn-sm">Simpan & Hubungkan Live</button>
               <button type="button" class="btn btn-outline btn-sm" onclick="pushToSupabase(false)">Push Data ke Supabase</button>
-              <button type="button" class="btn btn-outline btn-sm" onclick="pullFromSupabase(false)">Tarik Data dari Supabase</button>
+              <button type="button" class="btn btn-outline btn-sm" onclick="pullFromSupabase(false, true)">Tarik Data dari Supabase</button>
             </div>
           </form>
 
-          <div style="padding:14px;background:var(--surface-2);border-radius:12px;border:1px solid var(--border);margin-bottom:18px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-              <strong style="font-size:0.85rem;">Script SQL Setup Supabase (Jalankan 1x di SQL Editor Supabase)</strong>
-              <button type="button" class="btn btn-outline btn-sm" onclick="navigator.clipboard && navigator.clipboard.writeText(document.getElementById('sbSqlBox').value).then(()=>showToast('Script SQL berhasil disalin!'))">Salin SQL</button>
+          <div style="padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--surface-2);margin-bottom:16px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+              <strong style="font-size:0.84rem;">Script SQL Setup Supabase (Jalankan 1x di SQL Editor Supabase)</strong>
+              <button type="button" class="btn btn-outline btn-sm" onclick="copySupabaseSql()">Salin SQL</button>
             </div>
-            <textarea id="sbSqlBox" class="form-control" rows="8" readonly style="font-family:monospace;font-size:0.75rem;background:var(--surface);">${esc(sqlScript)}</textarea>
+            <textarea id="sbSqlBox" class="form-control" rows="8" readonly style="font-family:monospace;font-size:0.74rem;">${esc(sqlSetupSnippet)}</textarea>
           </div>
 
-          <div style="padding:14px;border:1px solid var(--border);border-radius:12px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-              <strong style="font-size:0.88rem;">Kapasitas Cache Lokal & Cadangan JSON</strong>
-              <span class="badge ${usagePct > 80 ? 'badge-red' : 'badge-green'}">Terpakai ${usagePct}%</span>
-            </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;padding-top:12px;border-top:1px solid var(--border);">
+            <div style="font-size:0.82rem;">Penggunaan Memori Lokal: <strong>${usage}%</strong> • Sinkronisasi Terakhir: <strong>${esc(cc.lastSync || '-')}</strong></div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button type="button" class="btn btn-outline btn-sm" onclick="exportPortalJsonBackup()">Unduh Backup JSON</button>
+              <button type="button" class="btn btn-outline btn-sm" onclick="exportPortalBackupJson()">Unduh Backup JSON</button>
               <label class="btn btn-outline btn-sm" style="cursor:pointer;">
-                Impor Backup JSON
-                <input type="file" accept="application/json" style="display:none;" onchange="importPortalJsonBackup(event)" />
+                Pulihkan JSON
+                <input type="file" accept="application/json" style="display:none;" onchange="importPortalBackupJson(event)" />
               </label>
             </div>
           </div>
@@ -5340,15 +5357,79 @@
             <div class="card-title">${ICONS.admin} Pusat Kendali Super Admin (Pengurus Pusat)</div>
           </div>
           <div class="tabs">
-            ${tabs.map(t => `<button class="tab-btn ${window.currentAdminTab === t.id ? 'active' : ''}" onclick="switchAdminTab('${t.id}')">${esc(t.label)}</button>`).join('')}
+            <button class="tab-btn ${tab === 'members' ? 'active' : ''}" onclick="switchAdminTab('members')">Verifikasi & Anggota (${(window.state.pendingRegistrations || []).length})</button>
+            <button class="tab-btn ${tab === 'rekber' ? 'active' : ''}" onclick="switchAdminTab('rekber')">Pengawasan Rekber (${window.state.rekberTx.length})</button>
+            <button class="tab-btn ${tab === 'certificates' ? 'active' : ''}" onclick="switchAdminTab('certificates')">E-Sertifikat (${window.state.certificates.length})</button>
+            <button class="tab-btn ${tab === 'events' ? 'active' : ''}" onclick="switchAdminTab('events')">Event & Kontes (${window.state.events.length})</button>
+            <button class="tab-btn ${tab === 'market' ? 'active' : ''}" onclick="switchAdminTab('market')">Bursa & Lelang</button>
+            <button class="tab-btn ${tab === 'forum' ? 'active' : ''}" onclick="switchAdminTab('forum')">Moderasi Forum</button>
+            <button class="tab-btn ${tab === 'branding' ? 'active' : ''}" onclick="switchAdminTab('branding')">Branding & Pembayaran</button>
+            <button class="tab-btn ${tab === 'cloud' ? 'active' : ''}" onclick="switchAdminTab('cloud')">Supabase Live & Backup</button>
           </div>
-          ${tabBody}
+          ${tabContent}
         </div>
       `;
     }
 
-    function approvePendingRegistration(pendingId) {
-      const idx = window.state.pendingRegistrations.findIndex(p => p.id === pendingId);
+    function openEditMemberPositionModal(memberId) {
+      const m = window.state.members.find(x => x.id === memberId);
+      if (!m) return;
+      const isCustomRole = m.role && !ORG_POSITION_ROLES.includes(m.role);
+      openModal(`
+        <div class="card-header">
+          <div class="card-title">${ICONS.edit} Atur Tingkat Wilayah & Jabatan Kepengurusan</div>
+          <button class="icon-btn" onclick="closeModal()">✕</button>
+        </div>
+        <div style="font-size:0.84rem;margin-bottom:12px;">
+          Anggota: <strong>${esc(m.name)}</strong> (${esc(m.kta)})
+        </div>
+        <form onsubmit="saveMemberPositionAndLevel(event, '${m.id}')">
+          <div class="form-group">
+            <label class="form-label">Tingkat Kepengurusan / Wilayah</label>
+            <select id="editMemLevel" class="form-control">
+              ${ORG_REGIONAL_LEVELS.map(lv => `<option value="${esc(lv.value)}" ${(m.regionalLevel || 'Anggota Cabang') === lv.value ? 'selected' : ''}>${esc(lv.value)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Jabatan Resmi dalam Organisasi</label>
+            <select id="editMemRoleSelect" class="form-control" onchange="document.getElementById('editMemCustomRole').value = this.value === '__CUSTOM__' ? '${esc(m.role || '')}' : this.value">
+              ${ORG_POSITION_ROLES.map(r => `<option value="${esc(r)}" ${m.role === r ? 'selected' : ''}>${esc(r)}</option>`).join('')}
+              <option value="__CUSTOM__" ${isCustomRole ? 'selected' : ''}>-- Jabatan Khusus / Lainnya --</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Nama Jabatan Tercetak di KTA QR (Bisa disesuaikan)</label>
+            <input id="editMemCustomRole" class="form-control" value="${esc(m.role || '7. Anggota (Pebonsai / Petani / Pedagang)')}" placeholder="Contoh: 2. Ketua Cabang (Daerah)" required />
+          </div>
+          <div class="form-group">
+            <label class="form-label">Cabang Wilayah (Kabupaten / Kota / Provinsi)</label>
+            <input id="editMemBranch" class="form-control" value="${esc(m.branch || '')}" placeholder="Contoh: Cabang Bandung — Jawa Barat" required />
+          </div>
+          <button type="submit" class="btn btn-primary" style="width:100%;">Simpan Perubahan Jabatan & KTA</button>
+        </form>
+      `);
+    }
+
+    function saveMemberPositionAndLevel(e, memberId) {
+      e.preventDefault();
+      const m = window.state.members.find(x => x.id === memberId);
+      if (!m) return;
+      m.regionalLevel = document.getElementById('editMemLevel').value;
+      m.role = document.getElementById('editMemCustomRole').value.trim();
+      m.branch = document.getElementById('editMemBranch').value.trim();
+      if (m.role.includes('Super Admin') || m.role === 'Admin') {
+        m.isAdmin = true;
+        m.isWitness = true;
+      }
+      addNotification(`Jabatan & tingkat kepengurusan ${m.name} (${m.kta}) diperbarui menjadi ${m.role} (${m.regionalLevel}).`);
+      saveState(true);
+      closeModal();
+      showToast('Jabatan & tingkat wilayah anggota berhasil disimpan!');
+      renderApp();
+    }
+
+    function approveRegistration(pendId) {
+      const idx = (window.state.pendingRegistrations || []).findIndex(p => p.id === pendId);
       if (idx === -1) return;
       const p = window.state.pendingRegistrations[idx];
       const newKta = generateNextKtaNumber();
@@ -5373,86 +5454,18 @@
         online: false
       });
       window.state.pendingRegistrations.splice(idx, 1);
-      addNotification(`KTA resmi diterbitkan untuk ${p.name}: ${newKta}`);
+      addNotification(`KTA resmi ${newKta} diterbitkan untuk ${p.name}.`);
       saveState(true);
-      showToast('KTA resmi diterbitkan: ' + newKta);
+      showToast('Anggota disetujui! KTA diterbitkan: ' + newKta);
       renderApp();
     }
 
-    function rejectPendingRegistration(pendingId) {
-      window.state.pendingRegistrations = window.state.pendingRegistrations.filter(p => p.id !== pendingId);
+    function rejectRegistration(pendId) {
+      const idx = (window.state.pendingRegistrations || []).findIndex(p => p.id === pendId);
+      if (idx === -1) return;
+      window.state.pendingRegistrations.splice(idx, 1);
       saveState(true);
       showToast('Pengajuan pendaftaran ditolak.');
-      renderApp();
-    }
-
-    function openEditMemberModal(memberId) {
-      const m = window.state.members.find(x => x.id === memberId);
-      if (!m) return;
-      openModal(`
-        <div class="card-header">
-          <div class="card-title">Edit Anggota & Jabatan: ${esc(m.name)}</div>
-          <button class="icon-btn" onclick="closeModal()">✕</button>
-        </div>
-        <form onsubmit="saveEditedMember(event, '${m.id}')">
-          <div class="form-group">
-            <label class="form-label">Nomor KTA</label>
-            <input id="edMemKta" class="form-control" value="${esc(m.kta)}" placeholder="Contoh: RUBI-01-01-2026-0001" required />
-          </div>
-          <div class="form-group">
-            <label class="form-label">Tingkatan Wilayah</label>
-            <select id="edMemLevel" class="form-control">
-              ${ORG_REGIONAL_LEVELS.map(lvl => `
-                <option value="${esc(lvl.value)}" ${(m.regionalLevel || 'Anggota Cabang') === lvl.value ? 'selected' : ''}>${esc(lvl.value)}</option>
-              `).join('')}
-            </select>
-            <div class="form-hint">DPP (Pusat/SK Daerah), DPC (Kab/Kota min. 20 anggota), atau Korwil/Ranting.</div>
-          </div>
-          <div class="form-group">
-            <label class="form-label">Hierarki Jabatan Organisasi & Hak Akses</label>
-            <select id="edMemRole" class="form-control">
-              ${!ORG_POSITION_ROLES.includes(m.role) && m.role ? `<option value="${esc(m.role)}" selected>${esc(m.role)}</option>` : ''}
-              ${ORG_POSITION_ROLES.map(r => `
-                <option value="${esc(r)}" ${m.role === r ? 'selected' : ''}>${esc(r)}</option>
-              `).join('')}
-            </select>
-          </div>
-          <div class="form-group" style="display:flex;align-items:center;gap:8px;">
-            <input id="edMemIsAdmin" type="checkbox" ${m.isAdmin ? 'checked' : ''} style="width:16px;height:16px;" />
-            <label for="edMemIsAdmin" style="font-size:0.82rem;font-weight:600;cursor:pointer;">Berikan Hak Akses Panel Super Admin / Pengelola Portal</label>
-          </div>
-          <div class="grid-2">
-            <div class="form-group">
-              <label class="form-label">Cabang Wilayah</label>
-              <input id="edMemBranch" class="form-control" value="${esc(m.branch)}" placeholder="Contoh: Cabang Bandung — Jawa Barat" required />
-            </div>
-            <div class="form-group">
-              <label class="form-label">Status Keanggotaan</label>
-              <select id="edMemStatus" class="form-control">
-                <option ${m.status === 'Aktif' ? 'selected' : ''}>Aktif</option>
-                <option ${m.status === 'Nonaktif' ? 'selected' : ''}>Nonaktif</option>
-              </select>
-            </div>
-          </div>
-          <button type="submit" class="btn btn-primary" style="width:100%;">Simpan Perubahan Anggota</button>
-        </form>
-      `);
-    }
-
-    function saveEditedMember(e, memberId) {
-      e.preventDefault();
-      const m = window.state.members.find(x => x.id === memberId);
-      if (!m) return;
-      m.kta = document.getElementById('edMemKta').value.trim();
-      m.regionalLevel = document.getElementById('edMemLevel').value;
-      m.role = document.getElementById('edMemRole').value;
-      m.branch = document.getElementById('edMemBranch').value.trim();
-      m.status = document.getElementById('edMemStatus').value;
-      const adminBox = document.getElementById('edMemIsAdmin');
-      m.isAdmin = adminBox ? adminBox.checked : (m.role.includes('Super Admin') || m.role === 'Admin');
-      saveState(true);
-      closeModal();
-      showToast('Data anggota diperbarui.');
       renderApp();
     }
 
@@ -5461,21 +5474,42 @@
       if (!m) return;
       m.isWitness = !m.isWitness;
       saveState(true);
-      showToast(`${m.name} ${m.isWitness ? 'ditunjuk sebagai Saksi Rekber' : 'dihapus dari daftar Saksi'}.`);
       renderApp();
     }
 
-    function deleteMemberById(memberId) {
-      window.state.members = window.state.members.filter(x => x.id !== memberId);
+    function toggleMemberAdmin(memberId) {
+      const m = window.state.members.find(x => x.id === memberId);
+      if (!m) return;
+      m.isAdmin = !m.isAdmin;
+      if (m.isAdmin) {
+        m.isWitness = true;
+        if (m.role && m.role.startsWith('7. Anggota')) m.role = 'Super Admin';
+      } else if (m.role === 'Super Admin' || m.role === 'Admin') {
+        m.role = '7. Anggota (Pebonsai / Petani / Pedagang)';
+      }
       saveState(true);
-      showToast('Anggota dihapus.');
+      renderApp();
+    }
+
+    function toggleMemberSuspend(memberId) {
+      const m = window.state.members.find(x => x.id === memberId);
+      if (!m) return;
+      m.status = m.status === 'Aktif' ? 'Nonaktif' : 'Aktif';
+      saveState(true);
+      renderApp();
+    }
+
+    function deleteRekberTx(txId) {
+      window.state.rekberTx = window.state.rekberTx.filter(t => t.id !== txId);
+      saveState(true);
       renderApp();
     }
 
     async function issueNewCertificate(e) {
       e.preventDefault();
-      const m = window.state.members.find(x => x.id === document.getElementById('certMemberId').value);
-      if (!m) return;
+      const kta = document.getElementById('certOwnerKta').value;
+      const member = window.state.members.find(m => m.kta === kta);
+      if (!member) return;
       const btn = document.getElementById('certSubmitBtn');
       if (btn) { btn.disabled = true; btn.textContent = 'Mengunggah & Menerbitkan...'; }
       try {
@@ -5484,15 +5518,15 @@
         const serial = generateNextCertificateSerial();
         window.state.certificates.unshift({
           serial,
-          ownerName: m.name,
-          ownerKta: m.kta,
+          ownerName: member.name,
+          ownerKta: member.kta,
           treeName: document.getElementById('certTreeName').value.trim(),
           award: document.getElementById('certAward').value.trim(),
           docUrl: docInfo.url,
           docName: docInfo.name,
           issuedDate: todayFormatted()
         });
-        addNotification(`E-Sertifikat resmi ${serial} diterbitkan untuk ${m.name}.`);
+        addNotification(`E-Sertifikat ${serial} diterbitkan untuk ${member.name}.`);
         saveState(true);
         showToast('E-Sertifikat QR diterbitkan: ' + serial);
         renderApp();
@@ -5503,65 +5537,104 @@
       }
     }
 
-    async function adminCreateEvent(e) {
+    function deleteCertificate(serial) {
+      window.state.certificates = window.state.certificates.filter(c => c.serial !== serial);
+      saveState(true);
+      renderApp();
+    }
+
+    async function createNewEventAdmin(e) {
       e.preventDefault();
-      const btn = document.getElementById('admEvSubmitBtn');
-      if (btn) { btn.disabled = true; btn.textContent = 'Mengunggah & Menyimpan...'; }
+      const btn = document.getElementById('evNewSubmitBtn');
+      if (btn) { btn.disabled = true; btn.textContent = 'Mengunggah & Menerbitkan...'; }
       try {
-        const docFile = document.getElementById('admEvDoc') && document.getElementById('admEvDoc').files[0];
+        const docFile = document.getElementById('evNewGuideDoc') && document.getElementById('evNewGuideDoc').files[0];
         const docInfo = docFile ? await readAndUploadDocument(docFile, 8) : { url: '', name: '' };
         window.state.events.unshift({
           id: 'ev-' + Date.now(),
-          title: document.getElementById('admEvTitle').value.trim(),
-          date: document.getElementById('admEvDate').value.trim(),
-          location: document.getElementById('admEvLoc').value.trim(),
-          fee: Number(document.getElementById('admEvFee').value || 0),
-          quota: Number(document.getElementById('admEvQuota').value || 200),
-          description: document.getElementById('admEvDesc').value.trim(),
+          title: document.getElementById('evNewTitle').value.trim(),
+          date: document.getElementById('evNewDate').value.trim(),
+          location: document.getElementById('evNewLoc').value.trim(),
+          fee: Number(document.getElementById('evNewFee').value || 0),
+          quota: Number(document.getElementById('evNewQuota').value || 200),
+          description: document.getElementById('evNewDesc').value.trim(),
           guideDocUrl: docInfo.url,
           guideDocName: docInfo.name,
           registrants: []
         });
         saveState(true);
-        showToast('Agenda event baru berhasil diterbitkan.');
+        showToast('Agenda event baru diterbitkan.');
         renderApp();
       } catch (err) {
-        showToast(err.message || 'Gagal menerbitkan agenda event.');
+        showToast(err.message || 'Gagal menerbitkan event.');
       } finally {
-        if (btn) { btn.disabled = false; btn.textContent = 'Simpan & Terbitkan Event'; }
+        if (btn) { btn.disabled = false; btn.textContent = 'Terbitkan Event'; }
       }
+    }
+
+    function deleteEventAdmin(evId) {
+      window.state.events = window.state.events.filter(e => e.id !== evId);
+      saveState(true);
+      renderApp();
+    }
+
+    function deleteListingAdmin(id) {
+      window.state.listings = window.state.listings.filter(l => l.id !== id);
+      saveState(true);
+      renderApp();
+    }
+
+    function closeAuctionAdmin(id) {
+      const a = window.state.auctions.find(x => x.id === id);
+      if (a) a.status = 'Selesai';
+      saveState(true);
+      renderApp();
+    }
+
+    function deleteAuctionAdmin(id) {
+      window.state.auctions = window.state.auctions.filter(a => a.id !== id);
+      saveState(true);
+      renderApp();
+    }
+
+    function deletePostAdmin(id) {
+      window.state.posts = window.state.posts.filter(p => p.id !== id);
+      saveState(true);
+      renderApp();
     }
 
     async function saveAdminBrandingAndPayment(e) {
       e.preventDefault();
       const b = window.state.branding;
       const pg = window.state.paymentGateway;
-      b.orgName = document.getElementById('brdOrgName').value.trim();
-      b.orgFullName = document.getElementById('brdFullName').value.trim();
-      b.tagline = document.getElementById('brdTagline').value.trim();
-      b.contactEmail = document.getElementById('brdEmail').value.trim();
-      b.contactWa = document.getElementById('brdWa').value.trim();
-      b.address = document.getElementById('brdAddr').value.trim();
+      b.orgName = document.getElementById('admOrgName').value.trim();
+      b.orgFullName = document.getElementById('admOrgFull').value.trim();
+      b.tagline = document.getElementById('admTagline').value.trim();
+      b.contactEmail = document.getElementById('admEmail').value.trim();
+      b.contactWa = document.getElementById('admWa').value.trim();
+      b.address = document.getElementById('admAddress').value.trim();
 
-      const logoFile = document.getElementById('brdLogoFile').files[0];
-      const bannerFile = document.getElementById('brdBannerFile').files[0];
-      if (logoFile) b.logoUrl = await readAndCompressImage(logoFile, 240);
-      if (bannerFile) b.bannerUrl = await readAndCompressImage(bannerFile, 640);
+      const logoFile = document.getElementById('admLogoFile').files[0];
+      if (logoFile) b.logoUrl = await readAndCompressImage(logoFile, 256);
 
-      pg.bankName = document.getElementById('pgBank').value.trim();
-      pg.accountNumber = document.getElementById('pgAccNum').value.trim();
-      pg.accountHolder = document.getElementById('pgAccHolder').value.trim();
-      pg.qrisNote = document.getElementById('pgNote').value.trim();
+      const bannerFile = document.getElementById('admBannerFile').files[0];
+      if (bannerFile) b.bannerUrl = await readAndCompressImage(bannerFile, 800);
+
+      pg.bankName = document.getElementById('admBankName').value.trim();
+      pg.accountNumber = document.getElementById('admBankAcc').value.trim();
+      pg.accountHolder = document.getElementById('admBankHolder').value.trim();
 
       saveState(true);
-      showToast('Branding & Rekening Escrow berhasil diperbarui.');
+      showToast('Pengaturan branding & rekening Escrow berhasil disimpan!');
       renderApp();
     }
 
     async function saveSupabaseConfig(e) {
       e.preventDefault();
-      window.state.cloudConfig.supabaseUrl = sanitizeSupabaseUrl(document.getElementById('sbUrlInp').value);
-      window.state.cloudConfig.supabaseAnonKey = document.getElementById('sbKeyInp').value.trim();
+      const url = sanitizeSupabaseUrl(document.getElementById('sbUrlInp').value);
+      const key = document.getElementById('sbKeyInp').value.trim();
+      window.state.cloudConfig.supabaseUrl = url;
+      window.state.cloudConfig.supabaseAnonKey = key;
       window.state.cloudConfig.autoSync = true;
       saveState(false);
       await initSupabaseRealtime();
@@ -5569,46 +5642,141 @@
       renderApp();
     }
 
-    function exportPortalJsonBackup() {
-      const cleanData = JSON.parse(JSON.stringify(window.state));
-      if (cleanData.cloudConfig) delete cleanData.cloudConfig.supabaseAnonKey;
-      const blob = new Blob([JSON.stringify(cleanData, null, 2)], { type: 'application/json' });
+    function copySupabaseSql() {
+      const box = document.getElementById('sbSqlBox');
+      if (!box) return;
+      box.select();
+      navigator.clipboard.writeText(box.value).then(() => showToast('Script SQL berhasil disalin!')).catch(() => showToast('Silakan salin SQL secara manual.'));
+    }
+
+    function exportPortalBackupJson() {
+      const blob = new Blob([JSON.stringify(window.state, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `backup_rubi_${todayFormatted()}.json`;
+      a.download = `backup_portal_rubi_${todayFormatted()}.json`;
       a.click();
       URL.revokeObjectURL(url);
-      showToast('File cadangan JSON berhasil diunduh.');
+      showToast('Backup JSON berhasil diunduh.');
     }
 
-    function importPortalJsonBackup(e) {
+    function importPortalBackupJson(e) {
       const file = e.target.files[0];
       if (!file) return;
       const reader = new FileReader();
-      reader.onload = async (ev) => {
+      reader.onload = async function (ev) {
         try {
-          const imported = JSON.parse(ev.target.result);
-          if (!imported || !Array.isArray(imported.members)) throw new Error('Format JSON tidak valid');
-          const keepUrl = window.state.cloudConfig.supabaseUrl;
-          const keepKey = window.state.cloudConfig.supabaseAnonKey;
-          window.state = { ...createDefaultState(), ...imported };
-          window.state.cloudConfig.supabaseUrl = keepUrl;
-          window.state.cloudConfig.supabaseAnonKey = keepKey;
+          const parsed = JSON.parse(ev.target.result);
+          if (!parsed || !Array.isArray(parsed.members)) throw new Error('Format JSON tidak valid.');
+          const def = createDefaultState();
+          window.state = {
+            ...def,
+            ...parsed,
+            branding: { ...def.branding, ...(parsed.branding || {}) },
+            paymentGateway: { ...def.paymentGateway, ...(parsed.paymentGateway || {}) },
+            cloudConfig: { ...def.cloudConfig, ...(parsed.cloudConfig || {}) }
+          };
           await ensureDefaultPasswords();
           saveState(true);
-          showToast('Data cadangan JSON berhasil dipulihkan!');
+          showToast('Data portal berhasil dipulihkan dari file JSON!');
           renderApp();
         } catch (err) {
-          showToast('Gagal mengimpor file JSON: ' + err.message);
+          showToast('Gagal memulihkan JSON: ' + err.message);
         }
       };
       reader.readAsText(file);
     }
 
     /* =========================================================================
-       BAGIAN 9: RENDER MODAL, QUICK CHAT WHATSAPP & INISIALISASI UTAMA
+       BAGIAN 9: QUICK CHAT FLOATING BERGAYA WHATSAPP & RENDER UTAMA
        ========================================================================= */
+    function buildQuickChatMessagesHtml(user, ch) {
+      const msgs = (window.state.chatMessages || []).filter(m => m.channel === ch).slice(-14);
+      return msgs.map(m => {
+        const isMine = m.senderId === user.id;
+        return `
+          <div class="wa-msg ${isMine ? 'mine' : ''}">
+            <div class="wa-bubble" style="padding:6px 9px;font-size:0.8rem;">
+              ${!isMine ? `<div class="wa-sender" style="font-size:0.68rem;">${esc(m.senderName)}</div>` : ''}
+              <div>${esc(m.text)}</div>
+              <div class="wa-meta" style="font-size:0.62rem;">
+                <span>${esc(m.time || '')}</span>
+                ${isMine ? `<span class="wa-ticks">${ICONS.doubleCheck}</span>` : ''}
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('') || '<div class="wa-date-divider">Belum ada pesan.</div>';
+    }
+
+    function updateQuickChatMessagesOnly() {
+      const user = getCurrentUser();
+      const box = document.getElementById('quickChatScroll');
+      if (!user || !box) return;
+      const ch = window.quickChatChannel || 'general';
+      box.innerHTML = buildQuickChatMessagesHtml(user, ch);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function renderQuickChatWidget() {
+      const root = document.getElementById('quickChatRoot');
+      const user = getCurrentUser();
+      if (!root || !user) {
+        if (root) root.innerHTML = '';
+        return;
+      }
+      const ch = window.quickChatChannel || 'general';
+      const unreadBadge = (window.unreadChatCount || 0) > 0 ? `<span class="wa-unread-badge">${window.unreadChatCount}</span>` : '';
+
+      root.innerHTML = `
+        <button class="quick-chat-fab" onclick="window.quickChatOpen=!window.quickChatOpen;if(window.quickChatOpen)window.unreadChatCount=0;renderQuickChatWidget();renderSidebar();">
+          ${ICONS.chat} Chat RUBI ${unreadBadge}
+        </button>
+        <div class="quick-chat-panel ${window.quickChatOpen ? 'open' : ''}">
+          <div class="wa-header" style="padding:10px 14px;">
+            <div class="wa-header-info">
+              <div class="wa-header-avatar" style="width:32px;height:32px;font-size:0.76rem;">RB</div>
+              <div>
+                <div class="wa-header-title" style="font-size:0.86rem;">Chat Cepat RUBI</div>
+                <div class="wa-header-sub" style="font-size:0.68rem;">${ch === 'general' ? 'Diskusi Umum' : 'Koordinasi Rekber'}</div>
+              </div>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <button class="btn btn-sm" style="padding:3px 8px;font-size:0.7rem;background:rgba(255,255,255,0.2);color:#fff;" onclick="window.quickChatChannel=window.quickChatChannel==='general'?'rekber':'general';renderQuickChatWidget()">${ch === 'general' ? 'Rekber' : 'Umum'}</button>
+              <button class="btn btn-sm" style="padding:3px 8px;font-size:0.7rem;background:rgba(255,255,255,0.2);color:#fff;" onclick="window.quickChatOpen=false;renderQuickChatWidget()">✕</button>
+            </div>
+          </div>
+          <div id="quickChatScroll" class="wa-messages" style="height:230px;padding:10px;">
+            ${buildQuickChatMessagesHtml(user, ch)}
+          </div>
+          <form onsubmit="sendQuickChat(event)" class="wa-input-bar" style="padding:7px 9px;">
+            <input id="quickChatInp" class="wa-input-pill" style="padding:8px 12px;font-size:0.82rem;" placeholder="Ketik pesan..." required />
+            <button type="submit" class="wa-circle-btn send" style="width:34px;height:34px;" title="Kirim">${ICONS.send}</button>
+          </form>
+        </div>
+      `;
+    }
+
+    function sendQuickChat(e) {
+      e.preventDefault();
+      const user = getCurrentUser();
+      const inp = document.getElementById('quickChatInp');
+      if (!user || !inp || !inp.value.trim()) return;
+      window.state.chatMessages.push({
+        id: 'm-' + Date.now(),
+        channel: window.quickChatChannel || 'general',
+        senderId: user.id,
+        senderName: user.name,
+        senderKta: user.kta,
+        text: inp.value.trim(),
+        time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+      });
+      inp.value = '';
+      saveState(true);
+      renderQuickChatWidget();
+      if (window.currentPage === 'chat') renderApp();
+    }
+
     function renderModal() {
       const root = document.getElementById('modalRoot');
       if (!root) return;
@@ -5616,76 +5784,29 @@
         root.innerHTML = '';
         return;
       }
-      root.innerHTML = `<div class="modal-backdrop" onclick="if(event.target===this) closeModal()"><div class="modal-card">${window.activeModalHtml}</div></div>`;
-    }
-
-    function renderQuickChat() {
-      const root = document.getElementById('quickChatRoot');
-      const user = getCurrentUser();
-      if (!root || !user) {
-        if (root) root.innerHTML = '';
-        return;
-      }
-      const dms = getMemberDmChannels(user);
-      const headerMeta = getChannelHeaderMeta(window.quickChatChannel, user);
-      const unread = window.unreadChatCount || 0;
-
-      root.innerHTML = `
-        <button class="quick-chat-fab" onclick="window.quickChatOpen=!window.quickChatOpen;if(window.quickChatOpen)window.unreadChatCount=0;renderQuickChat()">
-          ${ICONS.chat} <span>Chat RUBI</span>
-          ${unread > 0 ? `<span class="wa-unread-badge">${unread}</span>` : ''}
-        </button>
-        <div class="quick-chat-panel ${window.quickChatOpen ? 'open' : ''}">
-          <div class="wa-header" style="padding:10px 14px;">
-            <div class="wa-header-info">
-              <div class="wa-header-avatar" style="width:34px;height:34px;font-size:0.8rem;">${esc(headerMeta.initials)}</div>
-              <div style="min-width:0;">
-                <div class="wa-header-title" style="font-size:0.86rem;">${esc(headerMeta.title)}</div>
-                <div class="wa-header-sub" style="font-size:0.68rem;">${esc(headerMeta.subtitle)}</div>
-              </div>
-            </div>
-            <button style="background:none;border:none;color:#fff;cursor:pointer;font-size:1rem;" onclick="window.quickChatOpen=false;renderQuickChat()">✕</button>
-          </div>
-          <div style="padding:6px 8px;background:#f0f2f5;border-bottom:1px solid #d1d7db;">
-            <select class="form-control" style="padding:5px 8px;font-size:0.78rem;border-radius:16px;" onchange="window.quickChatChannel=this.value;renderQuickChat()">
-              <option value="general" ${window.quickChatChannel === 'general' ? 'selected' : ''}># Diskusi Umum Nasional</option>
-              <option value="rekber" ${window.quickChatChannel === 'rekber' ? 'selected' : ''}># Koordinasi Rekber</option>
-              ${dms.map(d => `<option value="${d.channel}" ${window.quickChatChannel === d.channel ? 'selected' : ''}>${esc(d.label)}</option>`).join('')}
-            </select>
-          </div>
-          <div id="quickChatScroll" class="wa-messages" style="height:255px;padding:10px;">
-            ${renderChatMessagesHtml(window.quickChatChannel)}
-          </div>
-          <form onsubmit="sendChatMessage(event, window.quickChatChannel, 'quickChatInp')" class="wa-input-bar" style="padding:7px 9px;">
-            <input id="quickChatInp" class="wa-input-pill" style="padding:8px 13px;font-size:0.82rem;" placeholder="Ketik pesan..." required />
-            <button type="submit" class="wa-circle-btn send" style="width:36px;height:36px;" title="Kirim">${ICONS.send}</button>
-          </form>
-        </div>
-      `;
-      const qs = document.getElementById('quickChatScroll');
-      if (qs) qs.scrollTop = qs.scrollHeight;
+      root.innerHTML = `<div class="modal-backdrop" onclick="if(event.target===this)closeModal()"><div class="modal-card">${window.activeModalHtml}</div></div>`;
     }
 
     function renderApp() {
-      const titles = {
+      renderSidebar();
+
+      const pageTitles = {
         home: 'Beranda Utama',
-        events: 'Event & Kontes',
-        community: 'Forum Komunitas',
-        market: 'Bursa & Lelang',
-        verify: 'Verifikasi QR & Seri',
-        contact: 'Kontak Sekretariat',
+        events: 'Event & Kontes Bonsai',
+        community: 'Forum Komunitas & Edukasi',
+        market: 'Bursa & Lelang Bonsai',
+        verify: 'Verifikasi QR & Nomor Seri',
+        contact: 'Kontak & Rekening Resmi',
         dashboard: 'Dashboard Anggota',
         rekber: 'Rekber 3 Pihak',
         directory: 'Direktori Anggota',
-        chat: 'Chat Real-Time RUBI',
+        chat: 'Chat RUBI Real-Time',
         notifications: 'Notifikasi & Audit',
-        profile: 'Profil & KTA QR',
+        profile: 'Profil & KTA QR Resmi',
         admin: 'Super Admin'
       };
       const topTitle = document.getElementById('topbarTitle');
-      if (topTitle) topTitle.textContent = titles[window.currentPage] || 'Portal RUBI';
-
-      renderSidebar();
+      if (topTitle) topTitle.textContent = pageTitles[window.currentPage] || 'Portal RUBI';
 
       const container = document.getElementById('pageContent');
       if (container) {
@@ -5707,23 +5828,17 @@
       }
 
       renderModal();
-      renderQuickChat();
-
-      const mc = document.getElementById('mainChatScroll');
-      if (mc) mc.scrollTop = mc.scrollHeight;
+      renderQuickChatWidget();
     }
-
-    window.addEventListener('storage', (e) => {
-      if (e.key === STORAGE_KEY) {
-        window.state = loadState();
-        renderApp();
-      }
-    });
 
     (async function initPortal() {
       await ensureDefaultPasswords();
       renderApp();
       await initSupabaseRealtime();
+      if (getCurrentUser()) {
+        sendPresenceHeartbeat(true);
+      }
+      startPresenceHeartbeat();
     })();
   </script>
 </body>
