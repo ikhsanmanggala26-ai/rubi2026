@@ -859,6 +859,26 @@
 
     .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
+    .update-banner {
+      position: fixed;
+      top: 72px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #142118;
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      border-radius: 999px;
+      padding: 8px 10px 8px 16px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      z-index: 95;
+      box-shadow: var(--shadow-lg);
+      max-width: calc(100vw - 24px);
+    }
+
     .footer {
       border-top: 1px solid var(--border);
       background: var(--surface);
@@ -1013,15 +1033,18 @@
 
   <div id="modalRoot"></div>
   <div id="quickChatRoot"></div>
+  <div id="updateBannerRoot"></div>
   <div id="toastBox" class="toast"></div>
 
   <script>
     /* =========================================================================
        BAGIAN 1: KONFIGURASI SUPABASE REALTIME, IKON & UTILITAS UMUM
        ========================================================================= */
+    const APP_BUILD_VERSION = '2026.11.30-01';
     const STORAGE_KEY = 'rubi_portal_state_v6';
     const SESSION_KEY = 'rubi_portal_session_v6';
     const SESSION_SIG_KEY = 'rubi_portal_session_sig_v6';
+    const ROUTE_RESTORE_KEY = 'rubi_seamless_route_v1';
 
     const DEFAULT_SUPABASE_URL = 'https://hdvddnnsahnemxsjvoib.supabase.co';
     const DEFAULT_SUPABASE_ANON_KEY = 'sb_publishable_TlATk8ytbd_2v51VNkrXwQ_t8xHnWqs';
@@ -1101,6 +1124,8 @@
     window._pendingPush = false;
     window._pushRetryTimer = null;
     window._heartbeatTimer = null;
+    window._updateAvailable = false;
+    window._versionCheckTimer = null;
 
     const ONLINE_TIMEOUT_MS = 75000;
 
@@ -5051,7 +5076,8 @@
               <button class="btn btn-outline btn-sm" onclick="openEditMemberPositionModal('${m.id}')">${ICONS.edit} Atur Jabatan & Tingkat</button>
               <button class="btn btn-outline btn-sm" onclick="toggleMemberWitness('${m.id}')">${m.isWitness ? '✓ Admin Saksi' : '+ Jadikan Saksi'}</button>
               <button class="btn btn-outline btn-sm" onclick="toggleMemberAdmin('${m.id}')">${m.isAdmin ? '✓ Super Admin' : '+ Super Admin'}</button>
-              ${m.id !== user.id ? `<button class="btn btn-danger btn-sm" onclick="toggleMemberSuspend('${m.id}')">${m.status === 'Aktif' ? 'Nonaktifkan' : 'Aktifkan'}</button>` : ''}
+              ${m.id !== user.id ? `<button class="btn btn-outline btn-sm" onclick="toggleMemberSuspend('${m.id}')">${m.status === 'Aktif' ? 'Nonaktifkan' : 'Aktifkan'}</button>` : ''}
+              ${m.id !== user.id ? `<button class="btn btn-danger btn-sm" onclick="openDeleteMemberModal('${m.id}')" title="Hapus Anggota Permanen">${ICONS.trash} Hapus</button>` : ''}
             </div>
           </div>
         `).join('');
@@ -5499,6 +5525,40 @@ create policy "rubi_media_public_all" on storage.objects
       renderApp();
     }
 
+    function openDeleteMemberModal(memberId) {
+      const user = getCurrentUser();
+      const m = window.state.members.find(x => x.id === memberId);
+      if (!user || !user.isAdmin || !m || m.id === user.id) return;
+      openModal(`
+        <div class="card-header">
+          <div class="card-title" style="color:var(--danger);">${ICONS.trash} Konfirmasi Hapus Anggota Permanen</div>
+          <button class="icon-btn" onclick="closeModal()">✕</button>
+        </div>
+        <div style="padding:12px;background:var(--danger-soft);border:1px solid rgba(198,40,40,0.28);border-radius:12px;margin-bottom:14px;font-size:0.84rem;color:var(--text);">
+          Anda yakin ingin menghapus data anggota berikut secara permanen dari portal dan database Supabase?
+          <div style="margin-top:8px;font-weight:700;">${esc(m.name)} (${esc(m.kta)})</div>
+          <div style="font-size:0.78rem;color:var(--text-muted);">${esc(m.email)} • ${esc(m.branch)}</div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" class="btn btn-outline btn-sm" onclick="closeModal()">Batal</button>
+          <button type="button" class="btn btn-danger btn-sm" onclick="confirmDeleteMember('${m.id}')">${ICONS.trash} Ya, Hapus Permanen</button>
+        </div>
+      `);
+    }
+
+    function confirmDeleteMember(memberId) {
+      const user = getCurrentUser();
+      const idx = window.state.members.findIndex(x => x.id === memberId);
+      if (!user || !user.isAdmin || idx === -1 || memberId === user.id) return;
+      const deleted = window.state.members[idx];
+      window.state.members.splice(idx, 1);
+      addNotification(`Akun anggota ${deleted.name} (${deleted.kta}) telah dihapus permanen oleh ${user.name}.`);
+      saveState(true);
+      closeModal();
+      showToast(`Anggota ${deleted.name} berhasil dihapus permanen.`);
+      renderApp();
+    }
+
     function deleteRekberTx(txId) {
       window.state.rekberTx = window.state.rekberTx.filter(t => t.id !== txId);
       saveState(true);
@@ -5829,9 +5889,104 @@ create policy "rubi_media_public_all" on storage.objects
 
       renderModal();
       renderQuickChatWidget();
+      renderUpdateBanner();
     }
 
+    /* =========================================================================
+       BAGIAN 10: ZERO-DISRUPTION LIVE UPDATE DETECTOR & STATE PRESERVATION
+       ========================================================================= */
+    function isUserBusyInteracting() {
+      const activeEl = document.activeElement;
+      const isTyping = activeEl && (
+        activeEl.tagName === 'INPUT' ||
+        activeEl.tagName === 'TEXTAREA' ||
+        activeEl.tagName === 'SELECT'
+      );
+      return Boolean(
+        isTyping ||
+        window.activeModalHtml ||
+        window._pendingPush ||
+        window._isPushingSupabase ||
+        window._isSubmittingRegister
+      );
+    }
+
+    function renderUpdateBanner() {
+      const root = document.getElementById('updateBannerRoot');
+      if (!root) return;
+      if (!window._updateAvailable) {
+        root.innerHTML = '';
+        return;
+      }
+      root.innerHTML = `
+        <div class="update-banner" role="status" aria-live="polite">
+          <span class="live-dot"></span>
+          <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Pembaruan versi portal tersedia (Sesi aman)</span>
+          <button type="button" class="btn btn-primary btn-sm" style="border-radius:999px;padding:5px 12px;" onclick="applySeamlessAppUpdate()">Perbarui</button>
+          <button type="button" style="background:transparent;border:none;color:#cbd5e1;cursor:pointer;padding:2px 6px;font-size:0.9rem;" onclick="window._updateAvailable=false;renderUpdateBanner()" title="Tunda">✕</button>
+        </div>
+      `;
+    }
+
+    async function checkForAppUpdate() {
+      try {
+        if (!window.location || window.location.protocol === 'file:' || window.location.protocol === 'blob:') return;
+        const probeUrl = `${window.location.pathname}?_v=${Date.now()}`;
+        const res = await fetch(probeUrl, {
+          method: 'GET',
+          cache: 'no-store',
+          headers: { 'Cache-Control': 'no-cache' }
+        });
+        if (!res.ok) return;
+        const htmlText = await res.text();
+        const match = htmlText.match(/const\s+APP_BUILD_VERSION\s*=\s*['"]([^'"]+)['"]/);
+        if (match && match[1] && match[1] !== APP_BUILD_VERSION) {
+          if (!window._updateAvailable) {
+            window._updateAvailable = true;
+            renderUpdateBanner();
+          }
+        }
+      } catch (e) {}
+    }
+
+    async function applySeamlessAppUpdate() {
+      showToast('Menyimpan sesi & memuat versi terbaru...');
+      try {
+        if (window._pendingPush && window.supabaseClient) {
+          await pushToSupabase(true);
+        }
+        sessionStorage.setItem(ROUTE_RESTORE_KEY, JSON.stringify({
+          currentPage: window.currentPage,
+          currentAdminTab: window.currentAdminTab,
+          currentChatChannel: window.currentChatChannel,
+          activeRekberId: window.activeRekberId || ''
+        }));
+      } catch (e) {}
+      const cleanUrl = `${window.location.pathname}${window.location.search}`;
+      window.location.replace(cleanUrl);
+    }
+
+    function restoreSeamlessRouteIfAny() {
+      try {
+        const raw = sessionStorage.getItem(ROUTE_RESTORE_KEY);
+        if (!raw) return;
+        sessionStorage.removeItem(ROUTE_RESTORE_KEY);
+        const saved = JSON.parse(raw);
+        if (saved.currentPage) window.currentPage = saved.currentPage;
+        if (saved.currentAdminTab) window.currentAdminTab = saved.currentAdminTab;
+        if (saved.currentChatChannel) window.currentChatChannel = saved.currentChatChannel;
+        if (saved.activeRekberId) window.activeRekberId = saved.activeRekberId;
+      } catch (e) {}
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        checkForAppUpdate();
+      }
+    });
+
     (async function initPortal() {
+      restoreSeamlessRouteIfAny();
       await ensureDefaultPasswords();
       renderApp();
       await initSupabaseRealtime();
@@ -5839,6 +5994,7 @@ create policy "rubi_media_public_all" on storage.objects
         sendPresenceHeartbeat(true);
       }
       startPresenceHeartbeat();
+      window._versionCheckTimer = setInterval(checkForAppUpdate, 60000);
     })();
   </script>
 </body>
