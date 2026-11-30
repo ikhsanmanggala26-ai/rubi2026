@@ -796,9 +796,13 @@
     }
 
     .wa-ticks {
-      color: #53bdeb;
+      color: #8696a0;
       display: inline-flex;
       align-items: center;
+    }
+
+    .wa-ticks.read {
+      color: #53bdeb;
     }
 
     .wa-input-bar {
@@ -1135,7 +1139,7 @@
     /* =========================================================================
        BAGIAN 1: KONFIGURASI VERSI BUILD, KUNCI SUPABASE & UTILITAS UMUM
        ========================================================================= */
-    const APP_BUILD_VERSION = '2026.11.30-05';
+    const APP_BUILD_VERSION = '2026.11.30-06';
     const STORAGE_KEY = 'rubi_portal_state_v6';
     const SESSION_KEY = 'rubi_portal_session_v6';
     const SESSION_SIG_KEY = 'rubi_portal_session_sig_v6';
@@ -1596,15 +1600,14 @@
             if (detectedRaw) {
               const extracted = extractRubiCode(detectedRaw);
               closeModal();
-              window._lastVerifyQuery = extracted;
-              renderApp();
+              triggerVerifyLookup(extracted);
               showToast('QR Code terdeteksi: ' + extracted);
             }
           } catch (e) {}
         }, 420);
       }).catch(() => {
         const st = document.getElementById('qrScanStatus');
-        if (st) st.textContent = 'Izin kamera ditolak atau perangkat tidak memiliki kamera.';
+        if (st) st.textContent = 'Izin kamera ditolak atau tidak tersedia. Gunakan Unggah Gambar QR atau ketik manual.';
       });
     }
 
@@ -1612,7 +1615,7 @@
       clearInterval(window._qrTimer);
       window._qrTimer = null;
       if (window._qrStream) {
-        window._qrStream.getTracks().forEach(t => t.stop());
+        try { window._qrStream.getTracks().forEach(t => t.stop()); } catch (e) {}
         window._qrStream = null;
       }
     }
@@ -1622,13 +1625,13 @@
       if (!file) return;
       if ('BarcodeDetector' in window) {
         try {
-          const bmp = await createImageBitmap(file);
           const detector = new BarcodeDetector({ formats: ['qr_code'] });
+          const bmp = await createImageBitmap(file);
           const codes = await detector.detect(bmp);
           if (codes && codes.length) {
-            window._lastVerifyQuery = extractRubiCode(codes[0].rawValue);
-            renderApp();
-            showToast('QR terbaca dari gambar: ' + window._lastVerifyQuery);
+            const extracted = extractRubiCode(codes[0].rawValue);
+            triggerVerifyLookup(extracted);
+            showToast('QR terbaca dari gambar: ' + extracted);
             return;
           }
         } catch (err) {}
@@ -1644,18 +1647,18 @@
           const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
           const codeObj = window.jsQR(imgData.data, imgData.width, imgData.height);
           if (codeObj && codeObj.data) {
-            window._lastVerifyQuery = extractRubiCode(codeObj.data);
-            renderApp();
-            showToast('QR terbaca dari gambar: ' + window._lastVerifyQuery);
+            const extracted = extractRubiCode(codeObj.data);
+            triggerVerifyLookup(extracted);
+            showToast('QR terbaca dari gambar: ' + extracted);
             return;
           }
         } catch (err) {}
       }
       const nameMatch = file.name.match(/(RUBI-[0-9]{2}-[0-9]{2}-[0-9]{4}-[0-9]{4}|CERT-RUBI-[0-9]{4}-[0-9]{3}|RKB-[0-9]{4}-[0-9]{3})/i);
       if (nameMatch) {
-        window._lastVerifyQuery = nameMatch[1].toUpperCase();
-        renderApp();
-        showToast('Nomor seri terbaca dari berkas: ' + window._lastVerifyQuery);
+        const extracted = nameMatch[1].toUpperCase();
+        triggerVerifyLookup(extracted);
+        showToast('Nomor seri terbaca dari berkas: ' + extracted);
       } else {
         showToast('QR Code tidak terdeteksi pada gambar. Pastikan gambar QR tajam atau ketik nomor secara manual.');
       }
@@ -3807,6 +3810,23 @@
       renderApp();
     }
 
+    async function triggerVerifyLookup(rawQuery) {
+      const cleaned = extractRubiCode(rawQuery);
+      window._lastVerifyQuery = cleaned;
+      renderApp();
+      if (!cleaned) return;
+
+      if (window._supabaseInitPromise) {
+        await window._supabaseInitPromise;
+      } else if (!window.supabaseClient) {
+        await initSupabaseRealtime();
+      }
+      if (window.supabaseClient && !window._pendingPush) {
+        await pullFromSupabase(true, true);
+        renderApp();
+      }
+    }
+
     function renderVerifyPage() {
       const q = extractRubiCode(window._lastVerifyQuery || '');
       let resultHtml = '';
@@ -3818,8 +3838,11 @@
         if (mem) {
           resultHtml = `
             <div style="padding:16px;border:2px solid var(--primary);border-radius:14px;background:var(--primary-soft);margin-top:16px;">
-              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px;">
-                <span class="badge badge-green" style="font-size:0.8rem;">✓ KTA ANGGOTA RESMI TERVERIFIKASI</span>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px;">
+                <div style="display:flex;align-items:center;gap:8px;font-weight:800;font-size:0.95rem;color:var(--primary);">
+                  <span style="display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:50%;background:var(--primary);color:#fff;font-size:0.8rem;">✓</span>
+                  <span>Anggota Resmi Rubi dan Sudah Terverifikasi</span>
+                </div>
                 ${mem.identityDocUrl ? `<span class="badge badge-green">✓ Identitas KTP / Dokumen Terverifikasi</span>` : ''}
               </div>
               ${buildKtaCardHtml(mem, false)}
@@ -3862,7 +3885,7 @@
               <input type="file" accept="image/*" style="display:none;" onchange="handleQrImageUpload(event)" />
             </label>
           </div>
-          <form onsubmit="event.preventDefault();window._lastVerifyQuery=document.getElementById('verifyManualInp').value;renderApp();" style="display:flex;gap:8px;flex-wrap:wrap;">
+          <form onsubmit="event.preventDefault();triggerVerifyLookup(document.getElementById('verifyManualInp').value);" style="display:flex;gap:8px;flex-wrap:wrap;">
             <input id="verifyManualInp" class="form-control" style="flex:1;min-width:220px;" value="${esc(window._lastVerifyQuery || '')}" placeholder="Contoh: RUBI-01-01-2026-0001, CERT-RUBI-2026-001, atau RKB-2026-881" required />
             <button type="submit" class="btn btn-primary">Cek Keaslian</button>
           </form>
@@ -4821,6 +4844,31 @@
     function renderChatMessagesHtml(channel) {
       const user = getCurrentUser();
       const msgs = (window.state.chatMessages || []).filter(m => m.channel === channel);
+
+      // Tandai pesan masuk sebagai "Dibaca" jika pengguna sedang membuka ruang chat ini
+      const isViewingChannel = user && (
+        (window.currentPage === 'chat' && window.currentChatChannel === channel) ||
+        (window.quickChatOpen && window.quickChatChannel === channel)
+      );
+      if (isViewingChannel) {
+        let hasNewRead = false;
+        msgs.forEach(m => {
+          if (m.senderId !== user.id) {
+            m.readBy = Array.isArray(m.readBy) ? m.readBy : [];
+            if (!m.readBy.includes(user.id)) {
+              m.readBy.push(user.id);
+              hasNewRead = true;
+            }
+          }
+        });
+        if (hasNewRead) {
+          clearTimeout(window._readReceiptSyncTimer);
+          window._readReceiptSyncTimer = setTimeout(() => {
+            saveState(true);
+          }, 600);
+        }
+      }
+
       if (!msgs.length) {
         return `
           <div class="wa-date-divider">HARI INI</div>
@@ -4829,6 +4877,16 @@
           </div>
         `;
       }
+
+      const isDm = String(channel).startsWith('dm:');
+      let dmTargetMember = null;
+      if (isDm && user) {
+        const parts = String(channel).split(':');
+        const otherId = parts[1] === user.id ? parts[2] : parts[1];
+        dmTargetMember = (window.state.members || []).find(x => x.id === otherId) || null;
+      }
+      const anyOtherMemberOnline = (window.state.members || []).some(x => user && x.id !== user.id && isMemberOnline(x));
+
       return `
         <div class="wa-date-divider">HARI INI</div>
         ${msgs.map(m => {
@@ -4838,6 +4896,29 @@
           const safeSender = escJs(m.senderName || 'Anggota');
           const safeDocUrl = escJs(m.docUrl || '');
           const safeDocName = escJs(m.docName || 'Lampiran');
+
+          let tickHtml = '';
+          if (isMine) {
+            const readList = Array.isArray(m.readBy) ? m.readBy : [];
+            if (isDm && dmTargetMember) {
+              if (readList.includes(dmTargetMember.id)) {
+                tickHtml = `<span class="wa-ticks read" title="Dibaca oleh ${esc(dmTargetMember.name)}">${ICONS.doubleCheck}</span>`;
+              } else if (isMemberOnline(dmTargetMember)) {
+                tickHtml = `<span class="wa-ticks" title="Tersampaikan (${esc(dmTargetMember.name)} sedang Online)">${ICONS.doubleCheck}</span>`;
+              } else {
+                tickHtml = `<span class="wa-ticks" title="Terkirim (${esc(dmTargetMember.name)} sedang Offline)">${ICONS.check}</span>`;
+              }
+            } else {
+              if (readList.length > 0) {
+                tickHtml = `<span class="wa-ticks read" title="Sudah dibaca anggota">${ICONS.doubleCheck}</span>`;
+              } else if (anyOtherMemberOnline) {
+                tickHtml = `<span class="wa-ticks" title="Tersampaikan ke anggota online">${ICONS.doubleCheck}</span>`;
+              } else {
+                tickHtml = `<span class="wa-ticks" title="Terkirim ke server (anggota lain offline)">${ICONS.check}</span>`;
+              }
+            }
+          }
+
           return `
             <div class="wa-msg ${isMine ? 'mine' : ''}">
               ${!isMine ? `
@@ -4857,7 +4938,7 @@
                 ) : ''}
                 <div class="wa-meta">
                   <span>${esc(m.time || '')}</span>
-                  ${isMine ? `<span class="wa-ticks">${ICONS.doubleCheck}</span>` : ''}
+                  ${tickHtml}
                 </div>
               </div>
             </div>
@@ -5050,6 +5131,7 @@
           text: textVal || `Melampirkan berkas: ${docInfo.name}`,
           docUrl: docInfo.url,
           docName: docInfo.name,
+          readBy: [],
           time: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
         });
         inp.value = '';
